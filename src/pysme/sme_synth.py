@@ -527,6 +527,17 @@ class SME_DLL:
         if vturb < 0:
             raise ValueError("Turbulence velocity must be positive or zero")
 
+        # The interface takes one model type, and "SPH" stands for spherical on
+        # the RHOX scale: SMElib would read optical depths as column masses.
+        if (str(atmo["geom"]).upper() == "SPH"
+                and str(atmo["depth"]).upper() == "TAU"):
+            raise ValueError(
+                "Spherical radiative transfer on the TAU depth scale is not "
+                "supported by this PySME version: SMElib would read the optical "
+                "depths as column masses and return wrong spectra. Set "
+                'sme.atmo.depth = "RHOX"; sme.atmo.interp can stay "TAU".'
+            )
+
         motype = atmo["depth"]
         depth = atmo[motype]
         ndepth = len(depth)

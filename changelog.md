@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (1.2.2)
+
+### Fixed
+
+- Spherical atmospheres with `sme.atmo.depth = "TAU"` now raise an error. Earlier
+  versions accepted this combination and returned wrong spectra without any
+  warning: SMElib read the optical depths as column masses (RHOX). In two
+  spherical MARCS giant models (5001-5004 A) the normalized flux was wrong by up
+  to 0.83 and 0.60. Set `sme.atmo.depth = "RHOX"`, the default for the MARCS
+  grids, and redo results obtained with this combination; `sme.atmo.interp` can
+  stay `"TAU"`. Plane-parallel atmospheres with `depth = "TAU"` are not affected.
+
 ## v1.2.1 - 2026-11-27
 
 A security release: 1.2.0 with the fix below. Synthesis and fitting code is
