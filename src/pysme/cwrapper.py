@@ -226,8 +226,8 @@ def get_typenames(arg):
     floating points -> "double"
     integers -> "int"
     """
-    if isinstance(arg, (str, np.str)) or (
-        isinstance(arg, np.ndarray) and np.issubdtype(arg.dtype, np.str)
+    if isinstance(arg, (str, np.str_)) or (
+        isinstance(arg, np.ndarray) and np.issubdtype(arg.dtype, np.str_)
     ):
         return "unicode"
     if isinstance(arg, (float, np.floating)) or (

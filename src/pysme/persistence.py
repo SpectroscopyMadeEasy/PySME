@@ -174,7 +174,7 @@ def toBaseType(value):
         return float(value)
     if isinstance(value, np.bool_):
         return bool(value)
-    if isinstance(value, np.str):
+    if isinstance(value, np.str_):
         return str(value)
 
     return value
