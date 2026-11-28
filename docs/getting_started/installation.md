@@ -6,8 +6,8 @@ PySME can be installed through PyPI (recommended; stable release) or from GitHub
 - Platforms: Linux, macOS (arm platform only)
     - PySME 1.2.1, 1.3.0 and later provide pre-built macOS wheels for macOS 15 or later.
     - PySME 1.2.0 is the last release with pre-built wheels for macOS 14.
-    - The x86/Intel platform macOS is not supported anymore, but you can still install v0.6.23, the last supported PySME version, or download [SMElib](https://github.com/SpectroscopyMadeEasy/SMElib) and compile it manually.
-      Note that v0.6.23 can run code when it loads a `.sme` file: use it only with files you trust.
+    - Intel (x86_64) macOS: no pre-built wheels are provided. For a current version, build PySME from source (needs a compiler toolchain; not tested in CI), or use the Linux x86_64 wheels in a container, a virtual machine or on a Linux server.
+      v0.6.23 is not recommended: it has an NLTE line-indexing defect (see the [NLTE documentation](../concepts/nlte.md)) and can run code when it loads a `.sme` file.
 - Windows: supported via WSL2 (install/run PySME inside the Linux subsystem)
 - Python versions: 
     - 3.10–3.13.

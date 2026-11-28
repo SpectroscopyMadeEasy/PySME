@@ -39,14 +39,16 @@ msgstr "平台：Linux、macOS（仅 arm 平台）"
 
 #: ../../getting_started/installation.md:7
 msgid ""
-"The x86/Intel platform macOS is not supported anymore, but you can still "
-"install v0.6.23, the last supported PySME version, or download "
-"[SMElib](https://github.com/SpectroscopyMadeEasy/SMElib) and compile it "
-"manually."
+"Intel (x86_64) macOS: no pre-built wheels are provided. For a current "
+"version, build PySME from source (needs a compiler toolchain; not tested "
+"in CI), or use the Linux x86_64 wheels in a container, a virtual machine "
+"or on a Linux server. v0.6.23 is not recommended: it has an NLTE line-"
+"indexing defect (see the [NLTE documentation](../concepts/nlte.md)) and "
+"can run code when it loads a `.sme` file."
 msgstr ""
-"x86/Intel 平台的 macOS 已不再受支持；如果你需要旧版本，可安装 v0.6.23（最后一个支持该平台的 "
-"PySME 版本），或者下载 [SMElib](https://github.com/SpectroscopyMadeEasy/SMElib) "
-"并手动编译。"
+"Intel（x86_64）macOS：不提供预编译的 wheel。要使用当前版本，请从源码编译 PySME（需要编译工具链；CI "
+"未做测试），或者在容器、虚拟机或 Linux 服务器上使用 Linux x86_64 wheel。不建议使用 v0.6.23：它有一个 "
+"NLTE 谱线序号缺陷（见 [NLTE 文档](../concepts/nlte.md)），而且加载 `.sme` 文件时可能运行代码。"
 
 #: ../../getting_started/installation.md:8
 msgid "Windows: supported via WSL2 (install/run PySME inside the Linux subsystem)"
