@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.integrate import trapezoid
 
 from pysme import sme_synth
 from pysme.abund import Abund
@@ -70,7 +71,7 @@ def _br11(**options):
     except FileNotFoundError as exc:
         pytest.skip(f"atmosphere grid unavailable: {exc}")
     flux = np.asarray(out.synth[0], dtype=float)
-    return float(np.trapezoid(1.0 - flux, wave)) if hasattr(np, "trapezoid") else float(np.trapz(1.0 - flux, wave))
+    return float(trapezoid(1.0 - flux, wave))
 
 
 def test_slices_keep_the_hydrogen_line_state():
