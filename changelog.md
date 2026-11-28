@@ -118,6 +118,12 @@ PySME 1.3 is the last release series that supports Python 3.10.
 
 ### Fixed
 
+- Converting a downloaded IDL `.sav` atmosphere grid no longer writes a cache
+  that PySME 1.2.x cannot read (`Invalid SIGNATURE: b'PK'`). A grid already
+  converted by 1.3.0rc1 to rc3 stays unreadable for 1.2.x until its cached file
+  is deleted.
+- Restore NumPy 1.24+ compatibility in the legacy IDL wrapper and v1 JSON
+  persistence, and remove shadowed IDL typecode keys without changing mappings.
 - Fix `sme.citation()` failing with `FieldIsMissing` when a line list cites
   `FTa`, `FTb`, `Wcor` or `OBK`. Repaired the damaged `OBK` entry. The other
   three are reports with unknown titles and are now `@misc` entries. Citation

@@ -43,6 +43,7 @@ LEGACY_EW_REL_TOL = 0.005  # 0.5%
 WORKER = r'''
 import os, sys
 import numpy as np
+from scipy.integrate import trapezoid
 from pysme.abund import Abund
 from pysme.linelist.vald import ValdFile
 from pysme.sme import SME_Structure
@@ -68,7 +69,7 @@ if stark is not None:
     sme.h_stark_convolution = stark
 out = synthesize_spectrum(sme, linelist_mode="all")
 flux = np.asarray(out.synth[0], dtype=float)
-ew = float(np.trapezoid(1.0 - flux, wave))
+ew = float(trapezoid(1.0 - flux, wave))
 print("{{:.8f}}".format(ew))
 '''
 

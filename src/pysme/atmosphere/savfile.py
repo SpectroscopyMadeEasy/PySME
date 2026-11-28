@@ -174,9 +174,14 @@ class SavFile(AtmosphereGrid):
         # here the temporary file
         # Therefore we close the file, after copying and then delete it manually
         if lfs is not None:
+            # Other PySME versions share this cache. Keep the "sme" label of
+            # the input there: 1.2.x rejects "sme_legacy", and every load
+            # identifies the format again.
+            cached = self.view(cls)
+            cached.abund_format = "sme"
             try:
                 with NamedTemporaryFile(delete=False) as named:
-                    self.save(named)
+                    cached.save(named)
                     named.flush()
                 lfs.move_to_cache(named.name, key=lfs.get_url(self.source))
             finally:
