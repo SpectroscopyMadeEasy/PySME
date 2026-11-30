@@ -280,7 +280,9 @@ class SME_Solver:
             for name in self.derived_param.keys():
                 if _is_abund_parameter(name):
                     abund_name = _get_abund_element(name)
-                    sme.abund[abund_name] = self.derived_param[name](sme) - sme.monh
+                    # The callback returns A(X), the abundance used in synthesis.
+                    # set_A leaves H and He unshifted by [M/H].
+                    sme.abund.set_A(abund_name, self.derived_param[name](sme))
                 else:
                     sme[name] = self.derived_param[name](sme)
 
@@ -292,7 +294,7 @@ class SME_Solver:
             for name in self.derived_param.keys():
                 if _is_abund_parameter(name):
                     abund_name = _get_abund_element(name)
-                    derived_value = sme.abund[abund_name] + sme.monh
+                    derived_value = sme.abund.get_A(abund_name)
                 else:
                     derived_value = sme[name]
                 synth_values.append(f"{name}(derived)={_format_log_value(derived_value)}")

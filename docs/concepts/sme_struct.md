@@ -94,6 +94,7 @@ from IDL SME. It is recommend however to use the new variables.
     Mode `0` (the default) uses the Planck source and keeps the historical PySME behavior.
     Mode `1` uses the deprecated continuum-only scattering source.
     Mode `2` is the recommended scattering treatment and includes line opacity and emissivity in the source iteration.
+    It has no effect while NLTE departure coefficients are loaded; PySME then warns.
 :continuum_scattering_source:
     Deprecated Boolean alias. Setting it to `False` selects mode `0`; setting it to `True` selects mode `1` and emits a deprecation warning.
     New code should set `continuum_scattering_mode`, normally to `2` when scattering is required.
