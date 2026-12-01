@@ -4,6 +4,7 @@ from pathlib import Path
 from os.path import dirname
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from pysme.abund import Abund
@@ -213,6 +214,63 @@ def test_select_strong_lines_by_bins_native_api():
     assert SME_DLL.SelectStrongLinesByBins([], []).size == 0
     with pytest.raises(RuntimeError, match="bin_width"):
         SME_DLL.SelectStrongLinesByBins(wavelength, metric, bin_width=0)
+
+
+@pytest.fixture(scope="module")
+def long_linelist():
+    """70000 identical lines apart from wavelength, so SMElib's check of species
+    and excitation potential cannot tell them apart."""
+    n = 70000
+    lines = pd.DataFrame(
+        dict(
+            species=["Fe 1"] * n,
+            wlcent=5000 + np.arange(n) * 1e-3,
+            excit=0.9582,
+            gflog=-1.0,
+            gamrad=7.19,
+            gamqst=-6.22,
+            gamvw=239.249,
+            atom_number=26.0,
+            ionization=1.0,
+        )
+    )
+    return LineList(lines, lineformat="short", medium="air")
+
+
+def _update_gflog(libsme, linelist, indices):
+    """Request gflog=-2 for ``indices`` of the loaded line list."""
+    atomic = linelist.atomic.copy()
+    atomic[indices, 4] = -2.0
+    libsme.UpdateLineList(atomic, linelist["species"], indices)
+
+
+@pytest.mark.parametrize(
+    "indices",
+    [[32767], [32768], [65536], [100, 65636], np.arange(32768), np.arange(70000)],
+    ids=["32767", "32768", "65536", "mixed", "32768 lines", "all lines"],
+)
+def test_update_linelist_beyond_16bit(libsme, long_linelist, indices):
+    libsme.InputLineList(long_linelist)
+    expected = libsme.OutputLineList().copy()
+    expected[indices, 1] = 10**-2.0  # OutputLineList returns gf, not log(gf)
+
+    _update_gflog(libsme, long_linelist, indices)
+
+    np.testing.assert_allclose(libsme.OutputLineList(), expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "index, error", [(70000, IndexError), (-65536, RuntimeError)]
+)
+def test_update_linelist_rejects_invalid_index(libsme, long_linelist, index, error):
+    libsme.InputLineList(long_linelist)
+    before = libsme.OutputLineList().copy()
+    atomic = long_linelist.atomic.copy()
+
+    with pytest.raises(error):
+        libsme.UpdateLineList(atomic, long_linelist["species"], [index])
+
+    np.testing.assert_array_equal(libsme.OutputLineList(), before)
 
 
 def test_adaptive_transfer_grid_mode_api(libsme):

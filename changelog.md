@@ -118,6 +118,15 @@ PySME 1.3 is the last release series that supports Python 3.10.
 
 ### Fixed
 
+- Updating single lines of a loaded line list
+  (`synthesize_spectrum(..., passLineList=False, updateLineList=[...])` or
+  `SME_DLL.UpdateLineList`) now works for any line of the list. The line
+  indices were cut to 16 bits: a change to a line at index 65536 or above was
+  ignored without an error, indices 32768 to 65535 were refused, and so were
+  more than 32767 lines at a time. PySME now passes 32-bit indices to SMElib's
+  new `UpdateLineList32`, so building PySME needs an SMElib newer than
+  v6.13.24. Fitting line parameters with `solve` always sends the whole line
+  list and was not affected.
 - Converting a downloaded IDL `.sav` atmosphere grid no longer writes a cache
   that PySME 1.2.x cannot read (`Invalid SIGNATURE: b'PK'`). A grid already
   converted by 1.3.0rc1 to rc3 stays unreadable for 1.2.x until its cached file
