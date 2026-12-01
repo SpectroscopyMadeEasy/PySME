@@ -122,6 +122,39 @@ def test_raw_idl_grid_legacy_metadata(monkeypatch, tmp_path, empty_sav_cache):
     assert len(calls) == 1
 
 
+def test_raw_idl_grid_cache_stays_readable_by_pysme_12(
+        monkeypatch, tmp_path, empty_sav_cache):
+    """The converted download cache is shared with PySME 1.2.x in ~/.sme.
+
+    1.2.x rejects the 'sme_legacy' label, so the file must say 'sme' while the
+    grid in memory keeps the identified format.
+    """
+    grid = make_grid()
+    raw = dict(atmo_grid_maxdep=3, atmo_grid_natmo=2,
+               atmo_grid=grid.view(np.recarray))
+    monkeypatch.setattr("pysme.atmosphere.savfile.readsav", lambda _: raw)
+    path = tmp_path / "marcs.sav"
+    path.write_bytes(b"synthetic IDL input")
+    cached = tmp_path / "cached.npz"
+
+    class FakeStorage:
+        def get_url(self, key):
+            return key
+
+        def move_to_cache(self, fname, key=None):
+            cached.write_bytes(Path(fname).read_bytes())
+
+    result = SavFile(path, source="marcs.sav", lfs=FakeStorage())
+    assert result.abund_format == "sme_legacy"
+    assert result[0].abund()["He"] == pytest.approx(10.927363695, abs=1e-6)
+    with np.load(cached) as stored:
+        assert stored["header"]["abund_format"][()] == "sme"
+        np.testing.assert_array_equal(stored["data"]["abund"], grid["abund"])
+    reloaded = SavFile(cached)
+    assert reloaded.abund_format == "sme_legacy"
+    assert reloaded[0].abund()["He"] == pytest.approx(10.927363695, abs=1e-6)
+
+
 def test_mixed_helium_formats_rejected(tmp_path, empty_sav_cache):
     grid = make_grid()
     grid["abund"][1, 1] = -1.1

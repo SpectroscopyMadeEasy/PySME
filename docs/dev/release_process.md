@@ -28,8 +28,9 @@ This means:
    - Build wheels
    - Publish to PyPI
    - Create GitHub Release
-   - Wait for the matching Read the Docs tag and `stable` builds, then trigger a
-     fresh `latest` build
+   - Trigger a fresh `latest` documentation build. For a final release, first wait
+     for the matching Read the Docs tag and `stable` builds; pre-releases (such as
+     `v1.3.0rc3`) have none to wait for
 5. Verify published package:
    - `pip install pysme-astro==<version>`
    - `python -c "import pysme; print(pysme.__version__)"`
