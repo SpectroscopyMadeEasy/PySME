@@ -118,6 +118,21 @@ PySME 1.3 is the last release series that supports Python 3.10.
 
 ### Fixed
 
+- Fitting the wavelength of a line (`linelist n wlcent`) gave wrong results
+  without a message, also for isolated lines: the finite-difference step was
+  0.2 A, wider than the line, and the default step tolerance, which is relative
+  to the wavelength itself (1e-6 is 5.5 mA at 5500 A), could end the fit early.
+  The step is now 0.001 A, and a fit that includes a line wavelength uses an
+  `xtol` of at most 1e-8.
+- The synthesis now accepts a line list that is not in wavelength order. It
+  sorts the lines for SMElib and keeps the row order of `sme.linelist`, so a
+  fitted line can move past its neighbours. Before, this stopped with "Line
+  list is not sorted in wavelength ascending order". `update_almax` and
+  `update_cdr` do the same.
+- `passLineList=False` with `updateLineList` now raises a `ValueError` if the
+  new wavelengths change the order of the lines SMElib already holds. SMElib
+  accepted this and could drop other lines from the spectrum without a message.
+  Pass the whole line list again.
 - Updating single lines of a loaded line list
   (`synthesize_spectrum(..., passLineList=False, updateLineList=[...])` or
   `SME_DLL.UpdateLineList`) now works for any line of the list. The line

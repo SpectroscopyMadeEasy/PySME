@@ -7,6 +7,9 @@ import logging
 import uuid
 import warnings
 import hashlib
+import inspect
+from contextlib import contextmanager, redirect_stdout
+from functools import wraps
 
 import numpy as np
 from scipy.constants import speed_of_light
@@ -36,7 +39,6 @@ from .util import (
 from . import util
 from .sme import SME_Structure
 
-from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from pqdm.processes import pqdm
 # from pqdm import threads
@@ -109,6 +111,86 @@ def _build_smelib_line_index_map(discard_mask):
         np.count_nonzero(~discard_mask), dtype=np.intp
     )
     return line_index_map
+
+
+def _wavelength_order(linelist):
+    """Rows that put the lines in wavelength order, or None if they are in order."""
+    wlcent = np.asarray(linelist["wlcent"], dtype=float)
+    if not np.any(np.diff(wlcent) < 0):
+        return None
+    return np.argsort(wlcent, kind="stable")
+
+
+def _reorder_lines(sme, rows):
+    """Take the line list, and what is stored line by line, in the order ``rows``."""
+    sme.linelist._lines = sme.linelist._lines.iloc[rows].copy()
+    for owner, name in ((sme, "line_ion_mask"), (sme.nlte, "flags")):
+        values = getattr(owner, name, None)
+        if values is not None and np.shape(values) == (len(rows),):
+            setattr(owner, name, np.asarray(values)[rows])
+    # An NLTE grid recognises a line list by the id of its table, and Python can
+    # give that id to a later table with the lines in another order.
+    for grid in sme.nlte.grid_data.values():
+        grid._match_cache.clear()
+        grid._active_match_key = None
+
+
+@contextmanager
+def _reordered_lines(sme, order):
+    """Have the lines of ``sme`` in the order ``order`` for the duration."""
+    _reorder_lines(sme, order)
+    try:
+        yield
+    finally:
+        _reorder_lines(sme, np.argsort(order))
+
+
+def _with_line_info_in_wavelength_order(update):
+    """As _with_lines_in_wavelength_order, for update_almax and update_cdr. These
+    also run inside synthesize_spectrum, so they leave its record of the order."""
+
+    @wraps(update)
+    def wrapper(self, sme, *args, **kwargs):
+        order = _wavelength_order(sme.linelist)
+        if order is None:
+            return update(self, sme, *args, **kwargs)
+        with _reordered_lines(sme, order):
+            return update(self, sme, *args, **kwargs)
+
+    return wrapper
+
+
+def _with_lines_in_wavelength_order(synthesize):
+    """SMElib needs the lines in wavelength order. Sort an unsorted line list for
+    the duration of the call, and give it back in its own row order."""
+    signature = inspect.signature(synthesize)
+
+    @wraps(synthesize)
+    def wrapper(*args, **kwargs):
+        call = signature.bind(*args, **kwargs)
+        call.apply_defaults()
+        sme = call.arguments["sme"]
+        if call.arguments["passLineList"]:
+            order = _wavelength_order(sme.linelist)
+        else:
+            # The lines SMElib already holds stay where they are
+            order = getattr(sme, "_resident_line_order", None)
+        if order is None:
+            sme._line_order = None
+            return synthesize(*args, **kwargs)
+        if len(order) != len(sme.linelist):
+            raise RuntimeError(
+                "The line list changed length since it was passed to SMElib; "
+                "use passLineList=True"
+            )
+        sme._line_order = order
+        try:
+            with _reordered_lines(sme, order):
+                return synthesize(*args, **kwargs)
+        finally:
+            sme._line_order = None
+
+    return wrapper
 
 
 def _wavelength_medium(sme):
@@ -1229,6 +1311,7 @@ class Synthesizer:
             "almax_bin_width": almax_bin_width,
         }
 
+    @_with_line_info_in_wavelength_order
     def update_almax(
         self,
         sme,
@@ -1475,6 +1558,7 @@ class Synthesizer:
     
     # @profile
     @serialized_smelib_session
+    @_with_lines_in_wavelength_order
     def synthesize_spectrum(
         self,
         sme,
@@ -1892,6 +1976,7 @@ class Synthesizer:
             full_line_ion_mask = np.zeros(len(sme.linelist), dtype=bool)
             full_line_ion_mask[discarded_rows] = True
             sme.line_ion_mask = full_line_ion_mask
+            sme._resident_line_order = sme._line_order
 
             if lineinfo_mode in (1, 2) and not defer_almax_to_main_dll:
                 cols = set(linelist_for_smelib._lines.columns)
@@ -1978,6 +2063,9 @@ class Synthesizer:
                 raise ValueError("updateLineList must be a one-dimensional array")
             if np.any((update_indices < 0) | (update_indices >= len(sme.linelist))):
                 raise IndexError("updateLineList contains an invalid Python line index")
+            if sme._line_order is not None:
+                # from rows of the caller's line list to rows of the sorted one
+                update_indices = np.argsort(sme._line_order)[update_indices]
 
             python_to_smelib = np.full(len(sme.linelist), -1, dtype=np.intp)
             python_to_smelib[smelib_line_mask] = np.arange(
@@ -1986,6 +2074,13 @@ class Synthesizer:
             smelib_update_indices = python_to_smelib[update_indices]
             smelib_update_indices = smelib_update_indices[smelib_update_indices >= 0]
             if smelib_update_indices.size:
+                wlcent = np.asarray(sme.linelist["wlcent"], dtype=float)
+                if np.any(np.diff(wlcent[smelib_line_mask]) < 0):
+                    raise ValueError(
+                        "The new wavelengths change the order of the lines held by "
+                        "SMElib, which updateLineList cannot do; pass the whole "
+                        "line list again with passLineList=True"
+                    )
                 dll.UpdateLineList(
                     sme.atomic[smelib_line_mask],
                     sme.species[smelib_line_mask],
@@ -2453,6 +2548,7 @@ class Synthesizer:
         sme.first_segment = False
         return wint, sint, cint, central_depth, line_range, opacity
     
+    @_with_line_info_in_wavelength_order
     def update_cdr(
         self,
         sme,
