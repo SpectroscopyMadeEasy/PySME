@@ -728,3 +728,161 @@ def test_update_coefficients_outside_grid_raises_in_strict_mode(monkeypatch):
         sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
 
     assert "Ca" in sme.nlte.elements
+
+
+# --- nodes that were never computed ----------------------------------------------
+_HOLE_TEFF = np.array([4000.0, 4250.0, 4500.0, 4750.0, 5000.0, 5250.0])
+_HOLE_LOGG = np.array([2.0, 2.5, 3.0, 3.5])
+_HOLE_FEH = np.array([-1.0, 0.0])
+
+
+def _hole_value(teff, logg, feh):
+    """Departure coefficients of a computed node: log10 b is not linear in any
+    parameter, so that the different ways of filling a hole give different numbers"""
+    log_b = 0.30 * np.sin(teff / 400.0) + 0.20 * logg**2 / 10 + 0.15 * feh - 0.10
+    return np.array([[1.0], [2.0]]) * 10**log_b * np.linspace(0.5, 1.5, _EDGE_DEPTH.size)
+
+
+def _make_grid_with_holes(holes=(), missing=(), teff=_HOLE_TEFF, logg=_HOLE_LOGG, feh=_HOLE_FEH):
+    """holes: (feh index, logg index, teff index) stored as b = 1, missing: no record"""
+    grid = Grid.__new__(Grid)
+    grid.elem = "Fe"
+    grid.depth_name = "rhox"
+    grid.iused = np.arange(2)
+    grid.subgrid_size = [1, 3, 3, 2]
+    grid._xfe, grid._teff, grid._grav, grid._feh = np.array([0.0]), teff, logg, feh
+    grid._keys = np.empty((feh.size, logg.size, teff.size, 1), "U12")
+    grid.directory = {}
+    for f, g, t in np.ndindex(feh.size, logg.size, teff.size):
+        name = f"m{f}_{g}_{t}"
+        grid._keys[f, g, t, 0] = name
+        if (f, g, t) in missing:
+            continue
+        grid.directory[name] = (
+            np.ones((2, _EDGE_DEPTH.size))
+            if (f, g, t) in holes
+            else _hole_value(teff[t], logg[g], feh[f])
+        )
+    grid._depth = np.broadcast_to(
+        _EDGE_DEPTH, (feh.size, logg.size, teff.size, _EDGE_DEPTH.size)
+    ).copy()
+    grid.limits, grid.bgrid = {}, None
+    grid.scaled_rel_abund = lambda abund: abund
+    return grid
+
+
+def _hole_get(grid, teff, logg, monh=0.0):
+    return np.asarray(grid.get(0.0, teff, logg, monh, {"rhox": _EDGE_DEPTH}))
+
+
+def _log_mix(lo, hi, weight):
+    return 10 ** ((1 - weight) * np.log10(lo) + weight * np.log10(hi))
+
+
+def _at_node(teff_index, logg_index=1, feh_index=1):
+    return _hole_value(_HOLE_TEFF[teff_index], _HOLE_LOGG[logg_index], _HOLE_FEH[feh_index])
+
+
+def test_nodes_that_were_computed_are_not_touched():
+    grid = _make_grid_with_holes()
+    result = _hole_get(grid, 4375.0, 2.75, -0.5)
+
+    assert not grid._outside.any()
+    assert np.all(np.isfinite(result)) and np.all(result > 0)
+
+
+@pytest.mark.parametrize("kind", ["filler", "no record"])
+def test_a_single_missing_node_is_filled_along_teff(kind):
+    node = (1, 1, 2)
+    grid = _make_grid_with_holes(**({"holes": {node}} if kind == "filler" else {"missing": {node}}))
+
+    # at the hole itself the coefficients are those between its two neighbours
+    # in Teff (the logg neighbours are equally close, so the mean of both)
+    result = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[1])
+
+    along_teff = _log_mix(_at_node(1), _at_node(3), 0.5)
+    along_logg = _log_mix(_at_node(2, 0), _at_node(2, 2), 0.5)
+    np.testing.assert_allclose(result[:, 0], np.sqrt(along_teff[0] * along_logg[0]), rtol=1e-10)
+    assert not np.allclose(along_teff, along_logg)
+
+
+def test_the_direction_with_fewer_missing_nodes_is_used():
+    # in Teff the hole has 1 missing node, in logg 2
+    grid = _make_grid_with_holes(holes={(1, 1, 2), (1, 2, 2)})
+
+    result = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[1])
+
+    expected = _log_mix(_at_node(1), _at_node(3), 0.5)
+    np.testing.assert_allclose(result[:, 0], expected[0], rtol=1e-10)
+
+
+def test_two_missing_nodes_in_a_row_are_filled_with_the_coordinate_weights():
+    grid = _make_grid_with_holes(holes={(1, 0, 2), (1, 0, 3)})
+
+    # logg has no computed node below the first row: only Teff can fill
+    first = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[0])
+    second = _hole_get(grid, _HOLE_TEFF[3], _HOLE_LOGG[0])
+
+    for result, weight in ((first, 1 / 3), (second, 2 / 3)):
+        expected = _log_mix(_at_node(1, 0), _at_node(4, 0), weight)
+        np.testing.assert_allclose(result[:, 0], expected[0], rtol=1e-10)
+
+
+def test_three_missing_nodes_in_a_row_are_not_covered():
+    grid = _make_grid_with_holes(holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)})
+
+    with pytest.raises(NLTEGridCoverageError) as error:
+        _hole_get(grid, 4375.0, 2.0)
+    assert "not computed" in error.value.key[0]
+    # the same request in a cell that does not touch the hole is fine
+    assert np.all(_hole_get(grid, 4375.0, 2.75) > 0)
+
+
+def test_a_node_with_zero_weight_does_not_matter():
+    grid = _make_grid_with_holes(holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)})
+
+    # exactly on the computed node 4000 K, logg 2.0, [M/H] 0: the hole at 4250 K has weight 0
+    result = _hole_get(grid, _HOLE_TEFF[0], _HOLE_LOGG[0])
+
+    np.testing.assert_allclose(result.T, _at_node(0, 0), rtol=1e-12)
+
+
+def test_a_hole_without_a_computed_neighbour_on_one_side_is_not_covered():
+    grid = _make_grid_with_holes(holes={(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0)})
+
+    with pytest.raises(NLTEGridCoverageError):
+        _hole_get(grid, 4100.0, 2.25)
+
+
+def test_a_cell_with_three_usable_corners_is_not_covered():
+    # the corner (4250 K, logg 2.5) is a 3-node hole in both directions
+    grid = _make_grid_with_holes(
+        holes={(1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 0, 1), (1, 2, 1), (1, 3, 1)}
+    )
+
+    with pytest.raises(NLTEGridCoverageError):
+        _hole_get(grid, 4100.0, 2.4)
+
+
+def test_mh_is_used_only_when_teff_and_logg_cannot_fill():
+    # no computed node in logg below the first row and 3 missing in Teff: [M/H] fills
+    grid = _make_grid_with_holes(
+        holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)},
+        feh=np.array([-1.0, 0.0, 1.0]),
+    )
+    # (the [M/H] neighbours are -1 and +1: both computed)
+    result = _hole_get(grid, 4500.0, 2.0, 0.0)
+
+    expected = _log_mix(
+        _hole_value(4500.0, 2.0, -1.0), _hole_value(4500.0, 2.0, 1.0), 0.5
+    )
+    np.testing.assert_allclose(result[:, 0], expected[0], rtol=1e-10)
+
+
+def test_a_filled_hole_is_inside_a_coverage_cell_next_to_it():
+    grid = _make_grid_with_holes(holes={(1, 1, 2)})
+
+    result = _hole_get(grid, 4375.0, 2.75)
+
+    assert not grid._outside.any()
+    assert np.all(np.isfinite(result)) and np.all(result > 0)

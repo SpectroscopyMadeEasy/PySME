@@ -21,6 +21,10 @@ from . import util
 
 logger = logging.getLogger(__name__)
 
+#: Largest number of missing nodes in a row (along teff, logg or [M/H]) that is
+#: filled from the computed nodes on both sides. Wider holes are not filled.
+MAX_FILL_GAP = 2
+
 
 def _validate_nlte_linelist(linelist, elem, selection):
     """Ensure the line list carries the metadata required for NLTE matching."""
@@ -582,6 +586,116 @@ class Grid:
 
         return self.interpolate(rabund, teff, logg, monh, atmo)
 
+    # Nodes without departure coefficients. Grids store b = 1 at every level and
+    # depth for models that were never computed (some grids have no record at
+    # all). Using them as data pulls the coefficients towards LTE without any
+    # message, so such nodes are replaced by values from computed neighbours, or
+    # the cell is declared not covered (see `_fill_missing_nodes`).
+    def _node_array(self, f, g, t, x):
+        """Coefficients of one grid node, or None if the grid has no record"""
+        try:
+            return np.asarray(self.directory[self._keys[f, g, t, x]])
+        except KeyError:
+            return None
+
+    def _node_is_computed(self, f, g, t, x):
+        status = self.__dict__.setdefault("_node_status", {})
+        key = (f, g, t, x)
+        if key not in status:
+            data = self._node_array(f, g, t, x)
+            status[key] = data is not None and not np.all(data == 1)
+        return status[key]
+
+    def _bracket(self, axis, idx):
+        """Computed nodes on both sides of the node `idx` along one axis
+
+        Returns (lower index, upper index, number of missing nodes in a row)
+        or None if there is no computed node on one side within the largest
+        gap that is filled.
+        """
+        found = []
+        for sign in (-1, 1):
+            for step in range(1, MAX_FILL_GAP + 2):
+                other = list(idx)
+                other[axis] += sign * step
+                size = (self._feh, self._grav, self._teff)[axis].size
+                if not 0 <= other[axis] < size:
+                    break
+                if self._node_is_computed(*other):
+                    found.append(other[axis])
+                    break
+        if len(found) != 2:
+            return None
+        lower, upper = found
+        missing = upper - lower - 1
+        return (lower, upper, missing) if missing <= MAX_FILL_GAP else None
+
+    def _fill_estimate(self, f, g, t, x):
+        """Coefficients for a node that was not computed, from computed neighbours
+
+        Linear interpolation of log b between the nearest computed nodes on both
+        sides (b itself where a value is not positive). The direction is teff or
+        logg: the one with fewer missing nodes in a row, the mean of the two if
+        they are equal. [M/H] is used only if neither works.
+
+        Returns None if no direction has at most MAX_FILL_GAP missing nodes.
+        """
+        idx = (f, g, t, x)
+        axes = {"teff": (2, self._teff), "logg": (1, self._grav), "feh": (0, self._feh)}
+        brackets = {n: self._bracket(a, idx) for n, (a, _) in axes.items()}
+        plane = [n for n in ("teff", "logg") if brackets[n] is not None]
+        if plane:
+            fewest = min(brackets[n][2] for n in plane)
+            use = [n for n in plane if brackets[n][2] == fewest]
+        elif brackets["feh"] is not None:
+            use = ["feh"]
+        else:
+            return None
+        estimates = []
+        for name in use:
+            axis, coords = axes[name]
+            lower, upper, _ = brackets[name]
+            weight = (coords[idx[axis]] - coords[lower]) / (coords[upper] - coords[lower])
+            ends = []
+            for end in (lower, upper):
+                other = list(idx)
+                other[axis] = end
+                ends.append(self._node_array(*other).astype(float))
+            if np.all(ends[0] > 0) and np.all(ends[1] > 0):
+                estimates.append(
+                    10 ** ((1 - weight) * np.log10(ends[0]) + weight * np.log10(ends[1]))
+                )
+            else:
+                estimates.append((1 - weight) * ends[0] + weight * ends[1])
+        if len(estimates) == 1:
+            return estimates[0]
+        if all(np.all(e > 0) for e in estimates):
+            return 10 ** np.mean([np.log10(e) for e in estimates], axis=0)
+        return np.mean(estimates, axis=0)
+
+    def _fill_missing_nodes(self, x, t, g, f):
+        """Replace the b = 1 and missing nodes of the cached subgrid
+
+        Nodes that can be filled get their estimate. Nodes that cannot (three
+        or more missing in a row, or no computed neighbour) are recorded in
+        `self._outside`; `interpolate` refuses cells that depend on them.
+        """
+        self._outside = np.zeros((len(x), len(t), len(g), len(f)), bool)
+        for i, j, k, l in np.ndindex(*self._outside.shape):
+            idx = (f[l], g[k], t[j], x[i])
+            if self._node_is_computed(*idx):
+                continue
+            estimate = self._fill_estimate(*idx)
+            if estimate is None:
+                self._outside[i, j, k, l] = True
+                continue
+            self.bgrid[:, :, i, j, k, l] = estimate
+            logger.debug(
+                "%s NLTE grid: node Teff=%s, logg=%s, [M/H]=%s has no computed model, "
+                "coefficients filled from computed neighbours",
+                self.elem, self._teff[idx[2]], self._grav[idx[1]], self._feh[idx[0]],
+            )
+
     # @profile
     def read_grid(self, rabund, teff, logg, monh):
         """Read the NLTE coefficients from the nlte_grid files for the given element
@@ -653,6 +767,7 @@ class Grid:
                 warnings.warn(
                     f"Missing Model for element {self.elem}: T={self._teff[t[j]]}, logg={self._grav[g[k]]}, feh={self._feh[f[l]]}, abund={self._xfe[x[i]]:.2f}"
                 )
+        self._fill_missing_nodes(x, t, g, f)
         mask = np.zeros(self._depth.shape[:-1], bool)
         for i, j, k in itertools.product(f, g, t):
             mask[i, j, k] = True
@@ -965,6 +1080,27 @@ class Grid:
             min(max(int(np.searchsorted(pts, p, side="right")) - 1, 0), max(len(pts) - 2, 0))
             for pts, p in zip(self._points, param)
         ]
+
+        # A cell that depends on a node that is neither computed nor filled is not
+        # covered (nodes with zero weight do not matter)
+        outside = getattr(self, "_outside", None)
+        if outside is not None:
+            weights = []
+            for pts, p, i0 in zip(self._points, param, (iabund, iteff, ilogg, imonh)):
+                if pts.size > 1:
+                    w = (p - pts[i0]) / (pts[i0 + 1] - pts[i0])
+                    weights.append(np.array([1 - w, w]))
+                else:
+                    weights.append(np.array([1.0]))
+            corner = np.einsum("i,j,k,l->ijkl", *weights)
+            cell = outside[iabund : iabund + 2, iteff : iteff + 2, ilogg : ilogg + 2, imonh : imonh + 2]
+            if np.any(cell & (corner > 1e-12)):
+                raise NLTEGridCoverageError(
+                    f"The {self.elem} NLTE grid has no departure coefficients around "
+                    f"Teff={teff:.6g}, logg={logg:.4g}, [M/H]={monh:.4g}: the grid nodes "
+                    f"there were not computed and too many are missing in a row to fill.",
+                    ("nodes not computed",),
+                )
 
         # Interpolate on the grid
         # We only interpolate on the 2**4 points around the requested values

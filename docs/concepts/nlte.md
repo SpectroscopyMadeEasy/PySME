@@ -54,6 +54,30 @@ Departure coefficients are never extrapolated in these parameters. If `teff`,
 `logg`, `monh` or the relative abundance is outside the grid, the element is
 computed in LTE (see [](#fallback-behaviour-and-strict-mode)).
 
+### Nodes that were not computed
+
+The NLTE grids contain nodes where no model was computed (the MARCS atmosphere
+does not exist there, for example hot stars of low gravity). Most grids store
+`b = 1` at every level and depth for them; some have no record at all. These
+values are fill values, not data, and PySME does not interpolate with them.
+
+- A missing node with at most 2 missing nodes in a row along `teff` or `logg`
+  (along `monh` only if neither works) is filled by interpolating the logarithm
+  of the coefficients between the nearest computed nodes on both sides. If
+  `teff` and `logg` both work, the direction with fewer missing nodes is used,
+  and the mean of the two if they are equal.
+- A cell of the grid with a missing node that cannot be filled (3 or more
+  missing in a row, or no computed node on one side) is not covered: the
+  element is computed in LTE, as outside the grid
+  (see [](#fallback-behaviour-and-strict-mode)). Nodes that carry no weight at
+  the requested point do not count.
+
+Here "computed" means that the node holds coefficients other than all ones.
+The filling is applied while a part of the grid is read into memory and does
+not change the grid file. The positions of the missing nodes are the same for
+all elements on the nodes they share; for the rule and the nodes affected see
+the coverage page of the grids.
+
 We then use the linelist to find only the relevant transitions in the grid,
 and pass the departure coefficients for each line to the C library.
 
@@ -135,6 +159,7 @@ This LTE fallback currently happens in cases such as:
 - the line list is short-format VALD data and therefore lacks the level metadata required for NLTE matching
 - an element was requested for NLTE, but no usable NLTE lines were matched for that element in the current line list
 - the effective temperature, gravity, metallicity or relative abundance is outside the NLTE grid of an element
+- the requested point lies in a cell of the grid that depends on a node that was not computed and could not be filled (see [](#nodes-that-were-not-computed))
 
 In the last case only the current synthesis uses LTE. The element stays in
 `sme.nlte`, and NLTE is applied again once the grid covers the parameters. The

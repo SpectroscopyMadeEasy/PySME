@@ -162,6 +162,22 @@ PySME 1.3 is the last release series that supports Python 3.10.
   The earlier cubic spline through the coefficients themselves could return
   negative values, also inside the grid (seen for Fe in cool giants). NLTE
   spectra change slightly.
+- NLTE grids store `b = 1` at every level and depth, or no record at all, for
+  nodes where no model was computed (29 to 40 % of the nodes). PySME 1.2 and
+  1.3.0rc1 to rc4 interpolated with these values as if they were data, which
+  pulled the coefficients towards LTE in proportion to the interpolation weight,
+  without a message, while the lines stayed flagged as NLTE. They are now
+  detected (a node whose coefficients are all exactly 1 counts as not computed).
+  A missing node with at most 2 missing in a row along `teff` or `logg` (`monh`
+  only if neither works) is filled from the computed nodes on both sides, by
+  linear interpolation of log b; if both directions work, the one with fewer
+  missing nodes is used, and the mean of the two if equal. A cell that depends
+  on a node that cannot be filled (3 or more missing in a row, or no computed
+  neighbour on one side) is treated as outside the grid: LTE with a warning, or
+  an error with `sme.nlte.strict = True`. Results change for stars whose
+  interpolation cell contains such a node (for the
+  Ca example at [M/H] = 0, log g 3.5, 7000 K the coefficients differ by up to
+  1 dex from the earlier values), and are unchanged elsewhere. Added tests.
 - Guard against silently re-interpolating a populated grid atmosphere when an
   absolute abundance pattern changes `sme.monh`; PySME records the
   interpolation metallicity and freezes the existing structure when the
