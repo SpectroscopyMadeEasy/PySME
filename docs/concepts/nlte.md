@@ -61,6 +61,15 @@ sme.nlte.safe_interpolation = True
 changes three things. It is off by default so that results do not change, and
 it is meant to become the default in the next major version.
 
+```{image} ../_static/features/nlte_safe_interpolation.png
+:alt: NLTE grid coverage and the effect of the fill values on one departure coefficient
+```
+
+The <a href="../_static/features/nlte_grid_coverage.html">interactive map</a> shows the computed, filled and uncovered nodes for every [M/H].
+
+[Coherent continuum scattering](../advance/how-to.md#how-to-include-coherent-continuum-scattering-in-the-continuum-source)
+(`continuum_scattering_mode = 2`) can be used with NLTE only when this option is on.
+
 - **No extrapolation.** If `teff`, `logg`, `monh` or the relative abundance is
   outside the grid, the element is computed in LTE (see
   [](#fallback-behaviour-and-strict-mode)).
