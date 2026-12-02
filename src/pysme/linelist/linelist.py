@@ -363,7 +363,7 @@ class LineList(IPersist):
 
     @property
     def atomic(self):
-        """list(float) of size (nlines, 8): Data array passed to C library, should only be used for this purpose"""
+        """Source eight-column array, before mixture-dependent gf conversion."""
         names = [
             "atom_number",
             "ionization",

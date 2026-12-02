@@ -3,6 +3,8 @@
 #include <Python.h>
 #include <numpy/ndarraytypes.h>
 #include <numpy/arrayobject.h>
+#include <limits.h>
+#include <stdint.h>
 
 // Header of the SME library
 #include "sme_synth_faster.h"
@@ -13,6 +15,135 @@
 
 // Everything else is considered an error
 const char OK_response = '\0';
+// These entry points postdate the required library ABI. A missing optional
+// export must not prevent importing the extension and running legacy spectra.
+#ifdef _WIN32
+#include <windows.h>
+#define OPTIONAL_SME_FN(name) reinterpret_cast<decltype(&name)>(GetProcAddress(GetModuleHandleW(L"libsme-5.dll"), #name))
+#else
+#ifdef __APPLE__
+#define OPTIONAL_IMPORT __attribute__((weak_import))
+#else
+#define OPTIONAL_IMPORT __attribute__((weak))
+#endif
+extern "C" const char *SetIsotopologues(int, void *[]) OPTIONAL_IMPORT;
+extern "C" const char *GetIsotopologueState(int, void *[]) OPTIONAL_IMPORT;
+extern "C" const char *GetIsotopologueDiagnostic(int, void *[]) OPTIONAL_IMPORT;
+#define OPTIONAL_SME_FN(name) (name)
+#endif
+
+typedef const char *(*IsotopeFunction)(int, void **);
+
+static bool isotope_call(IsotopeFunction function, const char *name, int count, void **argv)
+{
+    if (!function) {
+        PyErr_Format(PyExc_RuntimeError, "The loaded SMElib does not export %s", name);
+        return false;
+    }
+    const char *error = function(count, argv);
+    if (error && *error) {
+        PyErr_SetString(PyExc_RuntimeError, error);
+        return false;
+    }
+    return true;
+}
+
+static PyArrayObject *isotope_ids(PyObject *value, int nlines)
+{
+    PyArrayObject *ids = (PyArrayObject *)PyArray_FROM_O(value);
+    if (!ids)
+        return NULL;
+    if (PyArray_NDIM(ids) != 1 || PyArray_DIM(ids, 0) != nlines ||
+        (nlines && !PyArray_ISINTEGER(ids))) {
+        Py_DECREF(ids);
+        PyErr_SetString(PyExc_ValueError, "ids must be a one-dimensional integer array of length nlines");
+        return NULL;
+    }
+    // Ordinary synthesis already supplies intc. Check wider user inputs before
+    // narrowing them, including unsigned values outside signed int64.
+    if (!PyArray_CanCastSafely(PyArray_TYPE(ids), NPY_INT)) {
+        for (int i = 0; i < nlines; ++i) {
+            PyObject *item = PyArray_GETITEM(ids, (char *)PyArray_GETPTR1(ids, i));
+            if (!item) {
+                Py_DECREF(ids);
+                return NULL;
+            }
+            long long id = PyLong_AsLongLong(item);
+            Py_DECREF(item);
+            if (PyErr_Occurred() || id < INT_MIN || id > INT_MAX) {
+                Py_DECREF(ids);
+                PyErr_SetString(PyExc_ValueError, "id outside C int range");
+                return NULL;
+            }
+        }
+    }
+    PyArrayObject *buffer = (PyArrayObject *)PyArray_FROM_OTF(
+        (PyObject *)ids, NPY_INT, NPY_ARRAY_IN_ARRAY | NPY_ARRAY_FORCECAST);
+    Py_DECREF(ids);
+    return buffer;
+}
+
+static PyObject *smelib_SetIsotopologues(PyObject *, PyObject *args)
+{
+    int nlines, nk;
+    PyObject *values[4];
+    if (!PyArg_ParseTuple(args, "iOiOOO", &nlines, &values[0], &nk,
+                          &values[1], &values[2], &values[3]))
+        return NULL;
+    if (nlines < 0 || nk < 0) {
+        PyErr_SetString(PyExc_ValueError, "nlines and nk must be nonnegative");
+        return NULL;
+    }
+    PyArrayObject *arrays[4] = {};
+    void *native[] = {&nlines, NULL, &nk, NULL, NULL, NULL};
+    bool ok = true;
+    for (int i = 0; i < 4 && ok; ++i) {
+        int length = i == 0 ? nlines : nk;
+        if (values[i] == Py_None && (i == 0 || nk == 0))
+            continue;
+        arrays[i] = i == 0 ? isotope_ids(values[i], nlines) :
+            (PyArrayObject *)PyArray_FROM_OTF(values[i], NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+        ok = arrays[i] != NULL;
+        if (ok && (PyArray_NDIM(arrays[i]) != 1 || PyArray_DIM(arrays[i], 0) != length)) {
+            PyErr_SetString(PyExc_ValueError, i == 0 ? "ids must have length nlines" :
+                                                      "scale, B and mass must each have length nk");
+            ok = false;
+        }
+        if (ok)
+            native[i == 0 ? 1 : i+2] = PyArray_DATA(arrays[i]);
+    }
+    if (ok)
+        ok = isotope_call(OPTIONAL_SME_FN(SetIsotopologues), "SetIsotopologues", 6, native);
+    for (int i = 0; i < 4; ++i)
+        Py_XDECREF(arrays[i]);
+    if (!ok)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *smelib_GetIsotopologueState(PyObject *, PyObject *)
+{
+    int enabled, nlines, nk;
+    uint64_t generation, checksum;
+    void *native[] = {&enabled, &nlines, &nk, &generation, &checksum};
+    if (!isotope_call(OPTIONAL_SME_FN(GetIsotopologueState), "GetIsotopologueState", 5, native))
+        return NULL;
+    return Py_BuildValue("OiiKK", enabled ? Py_True : Py_False, nlines, nk,
+                         (unsigned long long)generation, (unsigned long long)checksum);
+}
+
+static PyObject *smelib_GetIsotopologueDiagnostic(PyObject *, PyObject *args)
+{
+    int line, layer;
+    double out[5];
+    if (!PyArg_ParseTuple(args, "ii", &line, &layer))
+        return NULL;
+    void *native[] = {&line, &layer, out};
+    if (!isotope_call(OPTIONAL_SME_FN(GetIsotopologueDiagnostic), "GetIsotopologueDiagnostic", 3, native))
+        return NULL;
+    return Py_BuildValue("ddddd", out[0], out[1], out[2], out[3], out[4]);
+}
+
 
 static char module_docstring[] =
     "This module provides a Python interface to the SME libary";
@@ -2101,6 +2232,9 @@ static PyMethodDef module_methods[] = {
     {"SetContinuumOpacityGrid", smelib_SetContinuumOpacityGrid, METH_VARARGS, smelib_SetContinuumOpacityGrid_docstring},
     {"GetContinuumOpacityGridStats", smelib_GetContinuumOpacityGridStats, METH_NOARGS, smelib_GetContinuumOpacityGridStats_docstring},
     {"SetEosWarmStartMode", smelib_SetEosWarmStartMode, METH_VARARGS, smelib_SetEosWarmStartMode_docstring},
+    {"SetIsotopologues", smelib_SetIsotopologues, METH_VARARGS, "Install isotope mapping and table"},
+    {"GetIsotopologueState", smelib_GetIsotopologueState, METH_NOARGS, "Read isotope mapping state"},
+    {"GetIsotopologueDiagnostic", smelib_GetIsotopologueDiagnostic, METH_VARARGS, "Read prepared line and layer diagnostics"},
     {"InputLinePrecomputedInfo", smelib_InputLinePrecomputedInfo, METH_VARARGS, smelib_InputLinePrecomputedInfo_docstring},
     {"InputLineList", smelib_InputLineList, METH_VARARGS, smelib_InputLineList_docstring},
     {"OutputLineList", smelib_OutputLineList, METH_NOARGS, smelib_OutputLineList_docstring},

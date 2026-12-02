@@ -166,6 +166,9 @@ def reload_lib(libfile):
 class SME_DLL:
     """Object Oriented interface for the SME C library"""
 
+    # SMElib's line list is shared by all wrappers in this process.
+    _isotope_lines_active = False
+
     def __init__(self, libfile=None, datadir=None):
         with smelib_session():
             self.libfile = libfile
@@ -475,19 +478,31 @@ class SME_DLL:
             depth = np.ascontiguousarray(central_depth, dtype=np.float64)
             _smelib.InputLinePrecomputedInfo(range_s, range_e, strong, depth)
 
-    def InputLineList(self, linelist):
-        """
-        Read in line list
+    def _isotope_function(self, name):
+        try:
+            return getattr(_smelib, name)
+        except AttributeError as exc:
+            raise RuntimeError(f"The loaded PySME native extension does not support {name}") from exc
 
-        Parameters
-        ---------
-        atomic : array of size (nlines, 8)
-            atomic linelist data for each line
-            fields are: atom_number, ionization, wlcent, excit, gflog, gamrad, gamqst, gamvw
-        species : array(string) of size (nlines,)
-            names of the elements (with Ionization level)
-        """
+    @serialized_smelib_session
+    def SetIsotopologues(self, nlines, ids, nk, scale, B, mass):
+        """Install copied IDs and table. None reuses the IDs, two zero counts clear."""
+        self._isotope_function("SetIsotopologues")(nlines, ids, nk, scale, B, mass)
+        SME_DLL._isotope_lines_active = nk > 0
 
+    @serialized_smelib_session
+    def GetIsotopologueState(self):
+        """Return enabled, line count, table size, generation and checksum."""
+        return self._isotope_function("GetIsotopologueState")()
+
+    @serialized_smelib_session
+    def GetIsotopologueDiagnostic(self, line, layer):
+        """Test-only population multiplier, mass, DOPL, ABO mass and VBAR."""
+        return self._isotope_function("GetIsotopologueDiagnostic")(line, layer)
+
+    @staticmethod
+    def line_ion_mask(linelist):
+        """True for rows outside XSAHA's supported ion stages."""
         # Check for unsupported lines in the linelist
         # The limits are given by which data is available in XSAHA in eos.f
         # The one letter elements need the space, as this is what we get from the
@@ -601,6 +616,12 @@ class SME_DLL:
         mask = np.full(len(linelist), False)
         for key, value in max_ion.items():
             mask |= (elem == key) & (ion > value)
+        return mask
+
+    @serialized_smelib_session
+    def InputLineList(self, linelist, *, isotope_input=None):
+        """Install the retained eight-column rows and their optional isotope table."""
+        mask = self.line_ion_mask(linelist)
         nlines = np.count_nonzero(mask)
         # And remove those lines
         if nlines > 0:
@@ -613,11 +634,17 @@ class SME_DLL:
             linelist = linelist[~mask]
 
         # Prepare arrays for the C code
-        atomic = linelist["atomic"].T
+        if isotope_input is None:
+            atomic = linelist["atomic"].T
+        else:
+            atomic = isotope_input.atomic[~mask].T
         species = linelist["species"]
         species = np.asarray(species, "S8")
 
         _smelib.InputLineList(species, atomic)
+        SME_DLL._isotope_lines_active = False
+        if isotope_input is not None and isotope_input.table.keys:
+            isotope_input.install(self, mask)
 
         return mask
 
@@ -629,7 +656,7 @@ class SME_DLL:
         -------
         atomic : array of size (nlines, 6)
             relevant data of the linelist
-            wlcent, excit, gflog, gamrad, gamqst, gamvw
+            wlcent, linear gf, excit, gamrad, gamqst, gamvw
         """
         return _smelib.OutputLineList()
 

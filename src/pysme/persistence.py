@@ -417,7 +417,7 @@ def write_as_idl(sme):
         "nseg": sme.nseg,
         "abund": save_as_binary(abund),
         "species": save_as_binary(sme.species),
-        "atomic": save_as_binary(sme.atomic),
+        "atomic": save_as_binary(sme.linelist.atomic),
         "lande": save_as_binary(sme.linelist.lande),
         "lineref": save_as_binary(sme.linelist.reference),
         "short_line_format": {"short": 1, "long": 2}[sme.linelist.lineformat],

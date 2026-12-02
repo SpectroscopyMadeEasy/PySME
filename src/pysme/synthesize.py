@@ -28,6 +28,7 @@ from .continuum_and_radial_velocity import (
     null_result,
 )
 from .iliffe_vector import Iliffe_vector
+from .isotopes import build_line_input
 from .large_file_storage import setup_lfs
 from .sme import MASK_VALUES
 from .sme_synth import SME_DLL, serialized_smelib_session
@@ -113,6 +114,20 @@ def _build_smelib_line_index_map(discard_mask):
     return line_index_map
 
 
+@dataclass
+class _ResidentIsotopeLines:
+    pid: int
+    generation: int
+    identity: bytes
+    atomic: np.ndarray
+    table_hash: bytes
+
+    def matches(self, dll, inputs, sme):
+        return (self.pid == os.getpid() and self.generation == dll.GetIsotopologueState()[3]
+                and self.identity == inputs.identity
+                and np.array_equal(sme._line_order, sme._resident_line_order))
+
+
 def _wavelength_order(linelist):
     """Rows that put the lines in wavelength order, or None if they are in order."""
     wlcent = np.asarray(linelist["wlcent"], dtype=float)
@@ -170,7 +185,8 @@ def _with_lines_in_wavelength_order(synthesize):
         call = signature.bind(*args, **kwargs)
         call.apply_defaults()
         sme = call.arguments["sme"]
-        if call.arguments["passLineList"]:
+        if (call.arguments["passLineList"] or sme.isotopes is not None
+                or getattr(sme, "_resident_isotope", None) is not None):
             order = _wavelength_order(sme.linelist)
         else:
             # The lines SMElib already holds stay where they are
@@ -217,6 +233,25 @@ def _hydrogen_line_state(sme):
     if getattr(sme, "h_tb09", False):
         dlo, dhi = getattr(sme, "h_tb09_window", (2.0, 1.5))
         state += f";tb09={float(dlo):g},{float(dhi):g}"
+    return state
+
+
+def _lineinfo_state(sme, inputs=None):
+    state = _hydrogen_line_state(sme)
+    if sme.isotopes is not None:
+        if inputs is None:
+            inputs = build_line_input(sme.linelist, sme.isotopes, warn=False)
+        model = hashlib.sha256(_lineinfo_abundance_state(sme).tobytes())
+        atmo = sme.atmo
+        model.update(repr((atmo.method, atmo.source, atmo.geom, atmo.depth,
+                           atmo.interp, sme.vmic)).encode())
+        if atmo.method == "embedded":
+            fields = [atmo.depth, "temp", "xne", "xna", "rho", "opflag", "wlstd"]
+            if atmo.geom == "SPH":
+                fields.extend(("height", "radius"))
+            for name in fields:
+                model.update(np.asarray(atmo[name], dtype=np.float64).tobytes())
+        state += f";isotopes={inputs.cache_key()};model={model.hexdigest()}"
     return state
 
 
@@ -338,6 +373,7 @@ def _configure_adaptive_transfer_grid(dll, sme):
         )
 
 
+@serialized_smelib_session
 def _compute_almax_lineinfo_for_sme(sub_sme):
     """Worker for ALMAX/range preselection on a sub-linelist."""
     synth = Synthesizer()
@@ -345,7 +381,16 @@ def _compute_almax_lineinfo_for_sme(sub_sme):
     dll.SetLibraryPath()
     _configure_continuum_opacity_grid(dll, sub_sme)
     _configure_adaptive_transfer_grid(dll, sub_sme)
-    line_ion_mask = dll.InputLineList(sub_sme.linelist)
+    if sub_sme.isotopes is None:
+        line_ion_mask = dll.InputLineList(sub_sme.linelist)
+    else:
+        inputs = build_line_input(sub_sme.linelist, sub_sme.isotopes,
+                                  warn=not getattr(sub_sme, "_isotope_chunk", False))
+        discarded = SME_DLL.line_ion_mask(sub_sme.linelist)
+        if discarded.all():
+            return {"almax": np.full(discarded.size, np.nan),
+                    "line_range": np.full((discarded.size, 2), np.nan), "line_ion_mask": discarded}
+        line_ion_mask = dll.InputLineList(sub_sme.linelist, isotope_input=inputs)
     sub_sme.line_ion_mask = line_ion_mask
 
     sub_sme = synth.get_atmosphere(sub_sme)
@@ -372,6 +417,12 @@ def _compute_almax_lineinfo_for_sme(sub_sme):
         dll.InputWaveRange(wbeg - 2.0, wend + 2.0)
         dll.Opacity()
         almax, line_range = dll.ALMAXRange(accrt=float(accrt))
+    if sub_sme.isotopes is not None and np.any(line_ion_mask):
+        # The native arrays are compact. Restore positions before concatenating chunks.
+        strengths = np.full(len(line_ion_mask), np.nan)
+        ranges = np.full((len(line_ion_mask), 2), np.nan)
+        strengths[~line_ion_mask], ranges[~line_ion_mask] = almax, line_range
+        almax, line_range = strengths, ranges
     return {
         "almax": np.asarray(almax, dtype=np.float64),
         "line_range": np.asarray(line_range, dtype=np.float64),
@@ -379,7 +430,7 @@ def _compute_almax_lineinfo_for_sme(sub_sme):
     }
 
 
-def _compute_linelist_hash(linelist, h_line_state=None):
+def _compute_linelist_hash(linelist, h_line_state=None, isotope_input=None):
     """Stable hash for line-level cache isolation (order-sensitive).
 
     The hydrogen-line physics (profiles, occupation probabilities, medium;
@@ -392,13 +443,16 @@ def _compute_linelist_hash(linelist, h_line_state=None):
     hasher.update(f"medium={getattr(linelist, 'medium', None)}".encode("utf-8"))
     hasher.update(f"lineformat={getattr(linelist, 'lineformat', None)}".encode("utf-8"))
 
-    try:
-        atomic = np.ascontiguousarray(linelist["atomic"], dtype=np.float64)
-        hasher.update(atomic.tobytes(order="C"))
-    except Exception:
-        # Fallback for unexpected linelist shapes.
-        wl = np.ascontiguousarray(np.asarray(linelist["wlcent"], dtype=np.float64))
-        hasher.update(wl.tobytes(order="C"))
+    if isotope_input is not None:
+        hasher.update(isotope_input.cache_key().encode())
+    else:
+        try:
+            atomic = np.ascontiguousarray(linelist["atomic"], dtype=np.float64)
+            hasher.update(atomic.tobytes(order="C"))
+        except Exception:
+            # Legacy cache compatibility.
+            wl = np.ascontiguousarray(np.asarray(linelist["wlcent"], dtype=np.float64))
+            hasher.update(wl.tobytes(order="C"))
 
     try:
         species = np.asarray(linelist["species"], dtype="U")
@@ -523,6 +577,10 @@ def _load_lineinfo_cache_file(
     path, method, linelist_hash, n_lines_total, h_line_state=None
 ):
     with np.load(path) as z:
+        if h_line_state and ";isotopes=" in h_line_state:
+            required = {"method", "linelist_hash", "n_lines_total", "h_line_state"}
+            if not required.issubset(z.files):
+                raise ValueError(f"{path} is missing isotope line-cache metadata")
         if "line_info" not in z:
             raise ValueError(f"{path} does not contain 'line_info'.")
         if "method" in z:
@@ -1311,6 +1369,7 @@ class Synthesizer:
             "almax_bin_width": almax_bin_width,
         }
 
+    @serialized_smelib_session
     @_with_line_info_in_wavelength_order
     def update_almax(
         self,
@@ -1434,6 +1493,7 @@ class Synthesizer:
             "_telluric",
             "__cont",
             "_linelist",
+            "_resident_isotope",
             "_fitparameters",
             "_fitresults",
         ]
@@ -1442,6 +1502,9 @@ class Synthesizer:
                 setattr(sub_sme_init, key, deepcopy(value))
         sub_sme_init.wave = np.arange(5000, 5010, 1)
         sub_sme_init.line_select_almax_threshold = threshold
+        if sme.isotopes is not None:
+            build_line_input(sme.linelist, sme.isotopes)
+            sub_sme_init._isotope_chunk = True
 
         results = []
         if parallel:
@@ -1479,6 +1542,8 @@ class Synthesizer:
         line_ion_mask_list = []
         for i in range(n_chunk):
             out = results[i]
+            if sme.isotopes is not None and isinstance(out, Exception):
+                raise out
             almax = np.asarray(out["almax"], dtype=np.float64)
             line_range = np.asarray(out["line_range"], dtype=np.float64)
             line_ion_mask = np.asarray(out["line_ion_mask"], dtype=bool)
@@ -1536,6 +1601,11 @@ class Synthesizer:
             else:
                 strong_all[valid_all] = almax_all[valid_all] >= threshold
 
+        inputs = None
+        if sme.isotopes is not None:
+            inputs = build_line_input(sme.linelist, sme.isotopes, warn=False)
+            labelled = np.asarray([reason != "unlabelled" for reason in inputs.table.reasons], dtype=bool)
+            strong_all |= valid_all & labelled
         sme.linelist._lines["strong"] = strong_all
 
         # Metadata for stale detection.
@@ -1552,7 +1622,7 @@ class Synthesizer:
             ]
         )
         sme.linelist.almax_paras_thres = getattr(sme, "line_select_stale_thres", {}).copy()
-        sme.linelist.almax_paras_h_line_state = _hydrogen_line_state(sme)
+        sme.linelist.almax_paras_h_line_state = _lineinfo_state(sme, inputs)
         sme.linelist.almax_abund = _lineinfo_abundance_state(sme).copy()
         return sme
     
@@ -1674,12 +1744,42 @@ class Synthesizer:
             wave = [w for w in sme.wave]
 
         dll = self.get_dll(dll_id)
+        inputs = None
+        if sme.isotopes is not None:
+            inputs = build_line_input(sme.linelist, sme.isotopes,
+                                      warn=not getattr(sme, "_isotope_chunk", False))
+        conservative = inputs is not None and inputs.labelled
+        resident = getattr(sme, "_resident_isotope", None)
+        if conservative:
+            # Dynamic ranges and pre_strong can exclude a component before
+            # LINEOPAC ever sees its new mixture. Prepare the full list.
+            if resident is None or not resident.matches(dll, inputs, sme):
+                passLineList = True
+                passAtmosphere = True
+            elif np.array_equal(resident.atomic, inputs.atomic, equal_nan=True):
+                if resident.table_hash != inputs.table_hash:
+                    passLineList = False
+            elif not passLineList and not (hasattr(updateLineList, "__len__") and len(updateLineList)):
+                passLineList = True
+                passAtmosphere = True
+        elif resident is not None or (not passLineList and getattr(dll, "_isotope_lines_active", False)):
+            # Explicitly disabling isotope treatment also restores the file gf.
+            passLineList = True
+            passAtmosphere = True
+            sme._resident_isotope = None
+        if conservative or getattr(self, "_isotope_grid_key", None) is not None:
+            grid_key = inputs.cache_key() if conservative else None
+            if grid_key != getattr(self, "_isotope_grid_key", None):
+                self.wint.clear()
+                self._isotope_grid_key = grid_key
         if linelist_mode == "auto":
             warnings.warn(
                 "'linelist_mode=\"auto\"' is deprecated; use 'linelist_mode=\"dynamic\"' instead.",
                 DeprecationWarning,
                 stacklevel=2,
             )
+        if conservative and linelist_mode in ("auto", "dynamic"):
+            linelist_mode = "all"
         ls_cfg = self._resolve_line_select_config(
             sme,
             linelist_mode,
@@ -1690,6 +1790,9 @@ class Synthesizer:
         linelist_mode = ls_cfg["linelist_mode"]
         line_select_method = ls_cfg["method"]
         lineinfo_mode = ls_cfg["lineinfo_mode"]
+        if conservative:
+            line_select_method = "internal"
+            lineinfo_mode = 0
         line_precompute_database = ls_cfg["line_precompute_database"]
         defer_almax_to_main_dll = False
         prepared_opacity_segment = None
@@ -1719,7 +1822,7 @@ class Synthesizer:
 
             cdr_paras = getattr(sme.linelist, "cdr_paras", None)
             cdr_mode = getattr(sme.linelist, "cdr_paras_h_line_state", None)
-            current_h_line_state = _hydrogen_line_state(sme)
+            current_h_line_state = _lineinfo_state(sme, inputs)
             has_cols = {"central_depth", "line_range_s", "line_range_e"}.issubset(
                 sme.linelist._lines.columns
             )
@@ -1821,7 +1924,7 @@ class Synthesizer:
                 stored_almax_abund is None or almax_abundance_changed
             )
             almax_mode = getattr(sme.linelist, "almax_paras_h_line_state", None)
-            current_h_line_state = _hydrogen_line_state(sme)
+            current_h_line_state = _lineinfo_state(sme, inputs)
             has_cols = {"almax_ratio", "line_range_s", "line_range_e", "strong"}.issubset(
                 sme.linelist._lines.columns
             )
@@ -1952,9 +2055,13 @@ class Synthesizer:
                 # synthesis.  It must not affect NLTE matching in all-lines mode.
                 del sme.linelist._lines["use_indices"]
 
-            line_ion_mask = np.asarray(
-                dll.InputLineList(linelist_for_smelib), dtype=bool
-            )
+            if inputs is None:
+                discarded = dll.InputLineList(linelist_for_smelib)
+            else:
+                selected = inputs if linelist_for_smelib is sme.linelist else build_line_input(
+                    linelist_for_smelib, sme.isotopes)
+                discarded = dll.InputLineList(linelist_for_smelib, isotope_input=selected)
+            line_ion_mask = np.asarray(discarded, dtype=bool)
             if line_ion_mask.ndim != 1 or line_ion_mask.size != len(
                 linelist_for_smelib
             ):
@@ -2049,6 +2156,9 @@ class Synthesizer:
                 full_line_ion_mask[line_selection_mask]
             )
             smelib_line_mask = line_selection_mask & ~full_line_ion_mask
+            if conservative and resident.table_hash != inputs.table_hash:
+                inputs.install(dll, full_line_ion_mask, reuse_ids=True)
+        installed_atomic = inputs.atomic if conservative else None
         if (
             not passLineList
             and hasattr(updateLineList, "__len__")
@@ -2082,10 +2192,15 @@ class Synthesizer:
                         "line list again with passLineList=True"
                     )
                 dll.UpdateLineList(
-                    sme.atomic[smelib_line_mask],
+                    (sme.atomic if inputs is None else inputs.atomic)[smelib_line_mask],
                     sme.species[smelib_line_mask],
                     smelib_update_indices,
                 )
+            if conservative:
+                # A caller may request only some of its pending parameter edits.
+                # Record what the library received for the next ratio-only call.
+                installed_atomic = resident.atomic.copy()
+                installed_atomic[update_indices] = inputs.atomic[update_indices]
         if passAtmosphere:
             sme = self.get_atmosphere(sme)
             dll.InputModel(sme.teff, sme.logg, sme.vmic, sme.atmo)
@@ -2099,6 +2214,10 @@ class Synthesizer:
         if passAtmosphere:
             dll.SetVWscale(sme.gam6)
             dll.SetH2broad(sme.h2broad)
+        if conservative:
+            sme._resident_isotope = _ResidentIsotopeLines(
+                os.getpid(), dll.GetIsotopologueState()[3], inputs.identity,
+                installed_atomic, inputs.table_hash)
         if passNLTE:
             sme.nlte.update_coefficients(
                 sme,
@@ -2294,7 +2413,7 @@ class Synthesizer:
                     sme.linelist._lines.loc[sme.line_ion_mask, 'line_range_s'] = np.nan
                     sme.linelist._lines.loc[sme.line_ion_mask, 'line_range_e'] = np.nan
                     sme.linelist.cdr_paras = np.array([sme.teff, sme.logg, sme.monh, sme.vmic])
-                    sme.linelist.cdr_paras_h_line_state = _hydrogen_line_state(sme)
+                    sme.linelist.cdr_paras_h_line_state = _lineinfo_state(sme)
                     # Manually change the 2000 line_range to 0.03.
                     indices = np.isclose(sme.linelist['line_range_e'] - sme.linelist['line_range_s'], 2000, rtol=1e-4, atol=5, equal_nan=False)
                     sme.linelist._lines.loc[indices, 'line_range_s'] = sme.linelist._lines.loc[indices, 'wlcent']-0.3
@@ -2548,6 +2667,16 @@ class Synthesizer:
         sme.first_segment = False
         return wint, sint, cint, central_depth, line_range, opacity
     
+    def _isotope_cdr_chunk(self, sme):
+        if SME_DLL.line_ion_mask(sme.linelist).all():
+            sme.linelist._lines["nlte_flag"] = -1
+            sme.linelist._lines["central_depth"] = np.float32(np.nan)
+            sme.linelist._lines["line_range_s"] = np.nan
+            sme.linelist._lines["line_range_e"] = np.nan
+            return sme
+        return self.synthesize_spectrum(sme)
+
+    @serialized_smelib_session
     @_with_line_info_in_wavelength_order
     def update_cdr(
         self,
@@ -2647,6 +2776,7 @@ class Synthesizer:
             logger.info('[cdr] Using calculation to update central depth and line range.')
             sub_sme_init = SME_Structure()
             exclude_keys = ['_wave', '_synth', '_spec', '_uncs', '_mask', '_SME_Structure__wran', '_normalize_by_continuum', '_specific_intensities_only', '_telluric', '__cont', '_linelist', '_fitparameters', '_fitresults']
+            exclude_keys.append("_resident_isotope")
             for key, value in sme.__dict__.items():
                 if key not in exclude_keys and 'cscale' not in key and 'vrad' not in key:
                     setattr(sub_sme_init, key, deepcopy(value))
@@ -2656,12 +2786,17 @@ class Synthesizer:
             sub_sme_init.line_select_method = "internal"
             sub_sme_init.line_select_policy = "auto"
             sub_sme_init.line_select_recompute = "if_stale"
+            compute_chunk = self.synthesize_spectrum
+            if sme.isotopes is not None:
+                build_line_input(sme.linelist, sme.isotopes)
+                sub_sme_init._isotope_chunk = True
+                compute_chunk = self._isotope_cdr_chunk
 
             def _run_serial_cdr(sub_sme_template):
                 stack_linelist_local = None
                 for i in tqdm(range(N_chunk), disable=not show_progress_bars):
                     sub_sme_template.linelist = sub_linelist[i]
-                    sub_sme_template = self.synthesize_spectrum(sub_sme_template)
+                    sub_sme_template = compute_chunk(sub_sme_template)
                     if i == 0:
                         stack_linelist_local = deepcopy(sub_sme_template.linelist)
                     else:
@@ -2674,24 +2809,29 @@ class Synthesizer:
                 stack_linelist = _run_serial_cdr(sub_sme_init)
             else:
                 sub_sme = []
-                sub_sme_init.linelist = sme.linelist[:1]
-                sub_sme_init = self.synthesize_spectrum(sub_sme_init)
+                if sme.isotopes is None:
+                    sub_sme_init.linelist = sme.linelist[:1]
+                    sub_sme_init = self.synthesize_spectrum(sub_sme_init)
                 for i in range(N_chunk):
                     sub_sme.append(deepcopy(sub_sme_init))
                     sub_sme[i].linelist = sub_linelist[i]
 
                 try:
                     if pysme_out:
-                        sub_sme = pqdm(sub_sme, self.synthesize_spectrum, n_jobs=n_jobs, disable=not show_progress_bars)
+                        sub_sme = pqdm(sub_sme, compute_chunk, n_jobs=n_jobs, disable=not show_progress_bars)
                     else:
                         with open(os.devnull, "w") as devnull:
                             with redirect_stdout(devnull):
                                 sub_sme = pqdm(
                                     sub_sme,
-                                    self.synthesize_spectrum,
+                                    compute_chunk,
                                     n_jobs=n_jobs,
                                     disable=not show_progress_bars,
                                 )
+                    if sme.isotopes is not None:
+                        for result in sub_sme:
+                            if isinstance(result, Exception):
+                                raise result
                 except Exception as exc:
                     if not _is_parallel_environment_error(exc):
                         raise
@@ -2727,7 +2867,8 @@ class Synthesizer:
                 if column in sme.linelist.columns:
                     sme.linelist._lines = sme.linelist._lines.drop(column, axis=1)
             for column in ['central_depth', 'line_range_s', 'line_range_e']:
-                sme.linelist._lines[column] = stack_linelist._lines[column]
+                values = stack_linelist._lines[column]
+                sme.linelist._lines[column] = values if sme.isotopes is None else values.to_numpy()
             # pickle.dump([sme.linelist._lines, stack_linelist._lines], open('linelist.pkl', 'wb'))
 
             # Manually change the depth of all H 1 lines to 1, to include them back.
@@ -2740,7 +2881,7 @@ class Synthesizer:
 
             # Write the stellar parameters used here to the line list
             sme.linelist.cdr_paras = np.array([sme.teff, sme.logg, sme.monh, sme.vmic])
-            sme.linelist.cdr_paras_h_line_state = _hydrogen_line_state(sme)
+            sme.linelist.cdr_paras_h_line_state = _lineinfo_state(sme)
 
             return sme
         finally:
@@ -2774,8 +2915,10 @@ class Synthesizer:
         teff, logg, monh, vmic = sme.teff, sme.logg, sme.monh, sme.vmic
         param = np.array([teff, logg, monh, vmic])
         n_lines_total = len(sme.linelist)
-        h_line_state = _hydrogen_line_state(sme)
-        linelist_hash = _compute_linelist_hash(sme.linelist, h_line_state)
+        inputs = None if sme.isotopes is None else build_line_input(
+            sme.linelist, sme.isotopes, warn=False)
+        h_line_state = _lineinfo_state(sme, inputs)
+        linelist_hash = _compute_linelist_hash(sme.linelist, h_line_state, inputs)
 
         param_grid, fname_map = _load_precompute_grid_points(
             line_precompute_database,
@@ -2809,6 +2952,11 @@ class Synthesizer:
 
             in_box_mask = np.all((param_grid >= lower) & (param_grid <= upper), axis=1)
             filtered_grid = param_grid[in_box_mask]
+
+            # The exact isotope/model entry is sufficient even when there are
+            # too few neighbours to form an interpolation simplex.
+            if inputs is not None and mode == "linear" and np.any(np.all(filtered_grid == param, axis=1)):
+                mode = "nearest"
 
             if mode == 'linear' and len(filtered_grid) >= len(dims)+1 and not cdr_create:
                 delaunay = Delaunay(filtered_grid)
@@ -3105,6 +3253,13 @@ class Synthesizer:
         mode : {'or', 'nearest'}, default 'or'
             Interpolation / combination strategy as described above.
         """
+        if sme.isotopes is not None and build_line_input(sme.linelist, sme.isotopes).labelled:
+            # This legacy file format cannot identify an isotope mixture.
+            sme.linelist._lines["strong"] = True
+            sme.linelist._lines["line_range_s"] = -np.inf
+            sme.linelist._lines["line_range_e"] = np.inf
+            sme.linelist.cdr_paras = sme.linelist.almax_paras = None
+            return
         teff, logg, monh, vmic = sme.teff, sme.logg, sme.monh, sme.vmic
         param = np.array([teff, logg, monh, vmic], dtype=float)
 
@@ -3231,6 +3386,8 @@ class Synthesizer:
         sme_H_only = SME_Structure()
         sme_H_only.teff, sme_H_only.logg, sme_H_only.monh, sme_H_only.vmic, sme_H_only.vmac, sme_H_only.vsini = sme.teff, sme.logg, sme.monh, sme.vmic, sme.vmac, sme.vsini
         sme_H_only.abund = deepcopy(sme.abund)
+        if sme.isotopes is not None:
+            sme_H_only.isotopes = sme.isotopes.copy()
         sme_H_only.atmo = deepcopy(sme.atmo)
         sme_H_only.gam6 = sme.gam6
         sme_H_only.h2broad = sme.h2broad

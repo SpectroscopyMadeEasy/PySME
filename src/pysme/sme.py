@@ -17,7 +17,7 @@ from .abund import elements as abund_elem
 from .atmosphere.atmosphere import Atmosphere
 from .data_structure import *
 from .iliffe_vector import Iliffe_vector
-from .isotopes import IsotopeMixture
+from .isotopes import IsotopeMixture, build_line_input
 from .linelist.linelist import LineList
 from .nlte import NLTE
 
@@ -1031,6 +1031,8 @@ class SME_Structure(Parameters):
         Use sme.linelist instead for other purposes"""
         if self.linelist is None:
             return None
+        if self.isotopes is not None:
+            return build_line_input(self.linelist, self.isotopes).atomic
         return self.linelist.atomic
 
     @property

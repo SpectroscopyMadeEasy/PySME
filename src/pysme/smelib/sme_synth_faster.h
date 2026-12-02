@@ -67,6 +67,14 @@ extern "C" const char *SME_DLL GetContinuumOpacityGridStats(int n, void *arg[]);
 extern "C" const char *SME_DLL SetEosWarmStartMode(int n, void *arg[]); /* Scope exact EOS history reuse */
 extern "C" const char *SME_DLL SelectStrongLinesByBins(int n, void *arg[]); /* Select lines by cumulative metric in wavelength bins */
 extern "C" const char *SME_DLL InputLinePrecomputedInfo(int n, void *arg[]); /* Input precomputed line ranges/strong mask */
+// int nlines, optional int ids[nlines], int nk, double scale[nk], B[nk], mass[nk].
+// (0,0) counts clear. On success GetLineRange returns centers until re-prepared.
+extern "C" const char *SME_DLL SetIsotopologues(int n, void *arg[]);
+// Output pointers: int enabled, nlines, nk; uint64_t generation, FNV-1a checksum.
+extern "C" const char *SME_DLL GetIsotopologueState(int n, void *arg[]);
+// Test-only, read-only: int line, int layer (zero-based), double out[5].
+// Multiplier, mass (u), DOPL, ABO mass (u), VBAR (m/s). Inactive ABO gives NaNs.
+extern "C" const char *SME_DLL GetIsotopologueDiagnostic(int n, void *arg[]);
 extern "C" const char *SME_DLL InputLineList(int n, void *arg[]);     /* Read in line list */
 extern "C" const char *SME_DLL OutputLineList(int n, void *arg[]);    /* Return line list */
 extern "C" const char *SME_DLL UpdateLineList(int n, void *arg[]);    /* Change line list parameters */

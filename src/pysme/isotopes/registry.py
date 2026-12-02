@@ -147,20 +147,21 @@ def validate_ratio_lines(line_labels, element):
         raise ValueError(f"No labelled {element} lines in selection")
 
 
-def build_isotopologue_table(line_labels, mixture, *, anharmonic=False):
+def build_isotopologue_table(line_labels, mixture, *, anharmonic=False, allow_unsupported=False):
     """Accept a LineList, DataFrame, or iterable of line records with a gf_basis.
 
     Keys are (VALD species, ordered sites). Five-value unpacking gives the native
-    arrays and keys; result.reasons is parallel to ids. Filter the line selection
-    explicitly before fitting or enabling isotope treatment on unknown gf data.
+    arrays and keys; result.reasons is parallel to ids. In synthesis,
+    allow_unsupported retains excluded labels even if their gf basis is unknown.
+    The default preflight for ratio fitting stays strict.
     """
     ids, reasons, numbers, errors = [], [], [], []
     groups, by_key = {}, {}
     for label, basis, where, parent in _rows(line_labels):
         reason = _unsupported(label)
-        if label.kind != "unlabelled" and _basis_problem(basis):
+        if label.kind != "unlabelled" and _basis_problem(basis) and not (allow_unsupported and reason):
             errors.append(f"{where}: {_basis_problem(basis)}")
-        if parent is not None:
+        if parent is not None and (not allow_unsupported or not reason or label.kind == "unlabelled"):
             groups.setdefault((label.species, parent), {}).setdefault(label.kind, []).append(where)
         idx = -1
         if not reason and not _basis_problem(basis):
