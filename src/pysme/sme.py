@@ -17,6 +17,7 @@ from .abund import elements as abund_elem
 from .atmosphere.atmosphere import Atmosphere
 from .data_structure import *
 from .iliffe_vector import Iliffe_vector
+from .isotopes import IsotopeMixture
 from .linelist.linelist import LineList
 from .nlte import NLTE
 
@@ -93,6 +94,14 @@ _SME_CITATION_INFO = r"""
 """
 
 _CODE_CITATION_INFO = _PYSME_CITATION_INFO + _SME_CITATION_INFO
+
+
+def _as_isotopes(self, value):
+    if value is None or isinstance(value, IsotopeMixture):
+        return value
+    if isinstance(value, dict):
+        return IsotopeMixture.from_dict(value)
+    raise TypeError("isotopes must be an IsotopeMixture or its serialized dictionary")
 
 
 def _as_continuum_scattering_mode(self, value):
@@ -474,6 +483,7 @@ class SME_Structure(Parameters):
         ("cint", None, vector, this,
             "Iliffe_vector of shape (nseg, nmu, ...): continuum specific intensities from Transf"),
         ("linelist", LineList(), astype(LineList), this, "LineList: spectral line information"),
+        ("isotopes", None, _as_isotopes, this, "Optional isotope number fractions within each element"),
         ("fitparameters", [], astype(list, allow_None=True), this, "list: parameters to fit"),
         ("fitresults", Fitresults(), astype(Fitresults), this, "Fitresults: fit results data"),
         ("atmo", Atmosphere(), astype(Atmosphere), this, "Atmosphere: model atmosphere data"),

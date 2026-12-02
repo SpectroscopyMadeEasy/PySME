@@ -17,14 +17,16 @@ from .sme_reader import UnsafeFileError
 logger = logging.getLogger(__name__)
 
 
-def to_flex(sme):
+def to_flex(sme, *, fits=False):
     header = {}
     extensions = {}
 
     for name in sme._names:
         value = sme[name]
+        if name == "isotopes" and value is not None:
+            value = value.to_dict()
         if isinstance(value, IPersist):
-            extensions[name] = value._save()
+            extensions[name] = value._save(fits=True) if fits and name == "linelist" else value._save()
         elif isinstance(value, FlexExtension):
             extensions[name] = value
         elif value is not None:
@@ -71,7 +73,7 @@ def save(filename, sme, format="flex", _async=False):
     compressed : bool, optional
         whether to compress the output
     """
-    ff = to_flex(sme)
+    ff = to_flex(sme, fits=format == "fits")
 
     if format == "flex":
         file_ending = ".sme"
@@ -222,9 +224,11 @@ def saves_v1(file, data, folder=""):
     others = {}
     for key in data._names:
         value = getattr(data, key)
+        if key == "isotopes" and value is not None:
+            value = value.to_dict()
         if np.isscalar(value) or isinstance(value, dict):
             parameters[key] = value
-        elif isinstance(value, (list, np.ndarray)):
+        elif isinstance(value, (list, tuple, np.ndarray)):
             if np.size(value) > 20:
                 arrays[key] = value
             else:

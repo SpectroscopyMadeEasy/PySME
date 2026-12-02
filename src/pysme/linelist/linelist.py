@@ -11,14 +11,22 @@ import logging
 
 import numpy as np
 import pandas as pd
+from flex.extensions.jsondata import JsonDataExtension
 from flex.extensions.tabledata import JSONTableExtension
 from scipy import constants
 
 from ..persistence import IPersist
+from ..isotopes.identity import combine
 from ..sme_reader import require_safe_feather
 from ..util import air2vac, vac2air
 
 logger = logging.getLogger(__name__)
+
+# Primitive dtypes that can be restored from the JSON column schema.
+_JSON_DTYPES = frozenset(
+    ["object", "string", "bool", "boolean", "float16", "float32", "float64"]
+    + [f"{prefix}{bits}" for prefix in ("int", "uint", "Int", "UInt") for bits in (8, 16, 32, 64)]
+)
 
 
 class LineListError(Exception):
@@ -175,46 +183,45 @@ class LineList(IPersist):
         return (linedata, lineformat)
 
     def __init__(self, linedata=None, lineformat="short", medium=None, **kwargs):
+        if isinstance(linedata, LineList):
+            lineformat, medium = linedata.lineformat, linedata.medium
+            linedata = linedata._lines.copy()
         if linedata is None or len(linedata) == 0:
             if isinstance(linedata, pd.DataFrame):
-                linedata = pd.DataFrame(data=linedata, columns=self._base_columns)
+                columns = list(linedata.columns)
+                linedata = linedata.reindex(columns=columns + [c for c in self._base_columns if c not in columns])
             elif "atomic" in kwargs.keys():
                 # everything is in the kwargs (usually by loading from old SME file)
                 linedata, lineformat = LineList.from_IDL_SME(**kwargs)
             else:
                 linedata = pd.DataFrame(data=[], columns=self._base_columns)
         else:
-            if isinstance(linedata, LineList):
-                linedata = linedata._lines
-                lineformat = linedata.lineformat
-                medium = linedata._medium
-            else:
-                if isinstance(linedata, (list, np.ndarray)):
-                    # linedata = np.atleast_2d(linedata)
-                    linedata = pd.DataFrame(
-                        data=[[*linedata, 0, 0]], columns=self._base_columns
-                    )
+            if isinstance(linedata, (list, np.ndarray)):
+                # linedata = np.atleast_2d(linedata)
+                linedata = pd.DataFrame(
+                    data=[[*linedata, 0, 0]], columns=self._base_columns
+                )
 
-                if "atom_number" in kwargs.keys():
-                    linedata["atom_number"] = kwargs["atom_number"]
-                elif "atom_number" not in linedata:
-                    linedata["atom_number"] = np.ones(len(linedata), dtype=float)
+            if "atom_number" in kwargs.keys():
+                linedata["atom_number"] = kwargs["atom_number"]
+            elif "atom_number" not in linedata:
+                linedata["atom_number"] = np.ones(len(linedata), dtype=float)
 
-                if "ionization" in kwargs.keys():
-                    linedata["ionization"] = kwargs["ionization"]
-                elif "ionization" not in linedata and "species" in linedata:
-                    linedata["ionization"] = np.array(
-                        [int(s[-1]) for s in linedata["species"]], dtype=float
-                    )
+            if "ionization" in kwargs.keys():
+                linedata["ionization"] = kwargs["ionization"]
+            elif "ionization" not in linedata and "species" in linedata:
+                linedata["ionization"] = np.array(
+                    [int(s[-1]) for s in linedata["species"]], dtype=float
+                )
 
-                if "term_upper" in kwargs.keys():
-                    linedata["term_upper"] = kwargs["term_upper"]
-                if "term_lower" in kwargs.keys():
-                    linedata["term_lower"] = kwargs["term_lower"]
-                if "reference" in kwargs.keys():
-                    linedata["reference"] = kwargs["reference"]
-                if "error" in kwargs.keys():
-                    linedata["error"] = kwargs["error"]
+            if "term_upper" in kwargs.keys():
+                linedata["term_upper"] = kwargs["term_upper"]
+            if "term_lower" in kwargs.keys():
+                linedata["term_lower"] = kwargs["term_lower"]
+            if "reference" in kwargs.keys():
+                linedata["reference"] = kwargs["reference"]
+            if "error" in kwargs.keys():
+                linedata["error"] = kwargs["error"]
 
         #:{"short", "long"}: Defines how much information is available
         self.lineformat = lineformat
@@ -263,7 +270,7 @@ class LineList(IPersist):
                 return values
             if hasattr(self, index):
                 return getattr(self, index)
-        if isinstance(index, (list, str)):
+        if isinstance(index, str) or (isinstance(index, list) and (not index or isinstance(index[0], str))):
             if len(index) == 0:
                 return_list = LineList(
                     self._lines.iloc[[]],
@@ -275,8 +282,8 @@ class LineList(IPersist):
                 return return_list
             return self._lines[index].values
         else:
-            if isinstance(index, int):
-                index = slice(index, index + 1)
+            if isinstance(index, (int, np.integer)):
+                index = [index]
             # just pass on a subsection of the linelist data, but keep it a linelist object
             return_list =  LineList(
                 self._lines.iloc[index], self.lineformat, medium=self.medium
@@ -395,7 +402,7 @@ class LineList(IPersist):
             The sorted LineList object
         """
 
-        self._lines = self._lines.sort_values(by=field, ascending=ascending)
+        self._lines = self._lines.sort_values(by=field, ascending=ascending, kind="stable")
         return self
 
     def add(self, species, wlcent, excit, gflog, gamrad, gamqst, gamvw):
@@ -436,10 +443,11 @@ class LineList(IPersist):
                 "atom_number": [atom_number],
                 'ionization': [ionization]
             }
-            self._lines = pd.DataFrame.from_dict(linedata)
+            self._lines = pd.DataFrame.from_dict(linedata).reindex(columns=self._lines.columns)
         else:
             linedata = [species, wlcent, excit, gflog, gamrad, gamqst, gamvw, atom_number, ionization]
-            self._lines.loc[len(self._lines)] = linedata
+            row = pd.DataFrame([linedata], columns=self._base_columns)
+            self._lines = pd.concat([self._lines, row], ignore_index=True)
 
     def append(self, linelist: "LineList"):
         """
@@ -471,9 +479,20 @@ class LineList(IPersist):
                 self.lineformat,
                 linelist.lineformat,
             )
-        self._lines = self._lines.append(linelist._lines)
+        if "gf_basis" in self.columns or "gf_basis" in linelist.columns:
+            if self.medium != linelist.medium:
+                raise ValueError("Convert to a common wavelength medium before combining isotope lists")
+            self._lines = combine(self._lines, linelist._lines)
+        else:
+            self._lines = pd.concat([self._lines, linelist._lines])
         self.sort()
+        if hasattr(self, "nlines"):
+            self.nlines = len(self)
         return self
+
+    def copy(self):
+        from copy import deepcopy
+        return deepcopy(self)
 
     def trim(self, wave_min, wave_max, vrad=None, strong_line_margin=0, strong_line_element=['H', 'Mg', 'Ca', 'Na']):
         """Remove lines from the linelist outside the specified
@@ -626,19 +645,35 @@ class LineList(IPersist):
         )
         return obj
 
-    def _save(self):
+    def _save(self, *, fits=False):
         header = {
             "lineformat": self.lineformat,
             "medium": self.medium,
             "citation_info": self.citation_info,
         }
         data = self._lines
+        if "isotope_kind" in data and not fits:
+            # The records table rounds doubles to 10 decimals and loses the
+            # entire schema for zero rows. Plain JSON columns preserve both.
+            header["isotope_table_version"] = 1
+            header["column_dtypes"] = {c: str(dtype) for c, dtype in data.dtypes.items()
+                                       if str(dtype) in _JSON_DTYPES}
+            return JsonDataExtension(header, data.to_dict(orient="list"))
         ext = JSONTableExtension(header, data)
         return ext
 
     @classmethod
-    def _load(cls, ext: JSONTableExtension):
-        ll = cls(ext.data, **ext.header)
+    def _load(cls, ext):
+        frame = ext.data
+        if isinstance(ext, JsonDataExtension):
+            if ext.header.get("isotope_table_version") != 1:
+                raise ValueError("Unknown isotope line table version")
+            frame = pd.DataFrame(frame)
+            dtypes = ext.header["column_dtypes"]
+            if any(dtype not in _JSON_DTYPES for dtype in dtypes.values()):
+                raise ValueError("Unknown stored isotope table dtype")
+            frame = frame.astype(dtypes)
+        ll = cls(frame, **ext.header)
         return ll
 
     def _save_v1(self, file, folder="linelist"):
@@ -650,6 +685,8 @@ class LineList(IPersist):
             "medium": self.medium,
             "citation_info": self.citation_info,
         }
+        if self._lines.empty and "isotope_kind" in self.columns:
+            info["empty_columns"] = list(self.columns)
         file.writestr(f"{folder}info.json", json.dumps(info))
 
         lines = self._lines.reset_index(drop=True)
@@ -682,6 +719,8 @@ class LineList(IPersist):
                 linedata = np.load(b)
                 linedata = pd.DataFrame.from_records(linedata)
 
+        if linedata.empty and "empty_columns" in info:
+            linedata = linedata.reindex(columns=info["empty_columns"])
         return LineList(
             linedata,
             lineformat=lineformat,

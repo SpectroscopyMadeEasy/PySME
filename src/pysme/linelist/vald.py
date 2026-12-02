@@ -16,9 +16,19 @@ import pybtex.database
 from astropy import units as u
 
 from ..abund import Abund
+from ..isotopes.basis import DECLARATION, annotate, declaration
 from .linelist import LineList, LineListError
 
 logger = logging.getLogger(__name__)
+
+
+def _bibliography(lines):
+    entries = {}
+    for line in lines:
+        match = re.match(r"\s*(\d+)\.\s*(.*)", line)
+        if match:
+            entries[int(match[1])] = match[2].strip()
+    return entries
 
 
 class ValdError(LineListError):
@@ -107,12 +117,13 @@ class ValdFile(LineList):
         r"the Institute of Astronomy RAS in Moscow, and the University of Vienna."
     )
 
-    def __init__(self, filename, medium=None):
+    def __init__(self, filename, medium=None, *, reference_fractions=None):
         self.filename = filename
         self.atmo = None
         self.abund = None
         self.unit = None
         self.energy_unit = None
+        self.reference_fractions = reference_fractions
         linelist = self.loads(filename)
 
         super().__init__(
@@ -126,7 +137,7 @@ class ValdFile(LineList):
             self.medium = medium
 
     @staticmethod
-    def load(filename):
+    def load(filename, *, reference_fractions=None):
         """
         Read line data file from the VALD extract stellar service
 
@@ -140,25 +151,20 @@ class ValdFile(LineList):
         vald : ValdFile
             Parsed vald file
         """
-        return ValdFile(filename)
+        return ValdFile(filename, reference_fractions=reference_fractions)
 
 
     def __getitem__(self, index):
         if isinstance(index, str) and hasattr(self, index):
             return getattr(self, index)
-        if isinstance(index, (list, str)):
-            if len(index) == 0:
-                return_list = deepcopy(self)
-                return_list._lines = self._lines.iloc[[]]
-                return_list.nlines = len(return_list._lines)
-                return return_list
+        if isinstance(index, str) or (isinstance(index, list) and index and isinstance(index[0], str)):
             values = self._lines[index].values
             if index in self.string_columns:
                 values = values.astype(str)
             return values
 
-        if isinstance(index, int):
-            index = slice(index, index + 1)
+        if isinstance(index, (int, np.integer)):
+            index = [index]
         return_list = deepcopy(self)
         return_list._lines = self._lines.iloc[index].copy()
         return_list.nlines = len(return_list._lines)
@@ -192,6 +198,26 @@ class ValdFile(LineList):
 
         raise ValueError("Could not identify ValdFile type")
 
+    @staticmethod
+    def _read_head(file):
+        """Read the structural header, retaining declarations interleaved with it."""
+        header, notes = [], []
+        while True:
+            pos = file.tell()
+            line = file.readline()
+            if not line:
+                break
+            if line.lstrip().startswith("WARNING") or DECLARATION.match(line):
+                notes.append(line)
+            elif header and "WL_" in header[-1]:
+                file.seek(pos)
+                break
+            else:
+                header.append(line)
+                if len(header) > 3:
+                    raise ValdError("VALD column header missing")
+        return header, notes
+
     def loads(self, filename):
         logger.info("Loading VALD file %s", filename)
 
@@ -200,12 +226,9 @@ class ValdFile(LineList):
         # legacy readlines -> slices -> giant joined string path for this
         # unambiguous format.  Other variants retain the established parser.
         with open(filename, "r") as file:
-            first = file.readline()
-            while first and first.lstrip().startswith("WARNING"):
-                first = file.readline()
-            second = file.readline()
-        if first and second:
-            valdtype, fmt = self.identify_valdtype([first, second])
+            header, _ = self._read_head(file)
+        if len(header) >= 2:
+            valdtype, fmt = self.identify_valdtype(header)
             if valdtype == "extract_stellar" and fmt == "long":
                 return self._loads_long_extract_stellar_stream(filename)
 
@@ -215,16 +238,13 @@ class ValdFile(LineList):
         """Read formats without a safe streaming fast path."""
 
         with open(filename, "r") as file:
-            lines = file.readlines()
-
-        # Check for Warnings
-        while lines[0].lstrip().startswith("WARNING"):
-            logger.warning(f"VALD {lines[0].lstrip()}")
-            lines = lines[1:]
+            header, preamble = self._read_head(file)
+            lines = header + file.readlines()
 
         # Determine File type and format
         valdtype, fmt = self.identify_valdtype(lines)
         self.valdtype = valdtype
+        preamble.extend(header)
 
         # Determine the number of lines in the file
         if valdtype == "extract_stellar":
@@ -247,16 +267,14 @@ class ValdFile(LineList):
                 self._ref_record = lines[2 + n * 4:]
                 if valdtype == "extract_stellar":
                     atmodata = lines[2 + n * 4]
-                    abunddata = lines[3 + n * 4 : 21 + n * 4]
-                    self._ref_record = lines[21 + n * 4:]
+                    abunddata, self._ref_record = self._split_abund(lines[3 + n * 4:])
             elif fmt == "short":
                 linedata = lines[2 : 2 + n]
                 refdata = linedata
                 self._ref_record = lines[2 + n:]
                 if valdtype == "extract_stellar":
                     atmodata = lines[2 + n]
-                    abunddata = lines[3 + n : 21 + n]
-                    self._ref_record = lines[21 + n:]
+                    abunddata, self._ref_record = self._split_abund(lines[3 + n:])
         except IndexError:
             msg = "Linelist file is shorter than it should be according to the number of lines. Is it incomplete?"
             logger.error(msg)
@@ -272,7 +290,26 @@ class ValdFile(LineList):
 
         self.citation_info += self.parse_references(refdata, fmt)
 
-        return linelist
+        return self._annotate(linelist, preamble, filename)
+
+    @staticmethod
+    def _split_abund(tail):
+        end = next((i + 1 for i, line in enumerate(tail) if "'END'" in line), len(tail))
+        return tail[:end], tail[end:]
+
+    def _annotate(self, frame, preamble, filename):
+        for line in preamble:
+            if line.lstrip().startswith("WARNING"):
+                logger.warning("VALD %s", line.strip())
+        declarations = [line.rstrip("\r\n") for line in preamble if DECLARATION.search(line)]
+        declarations.extend(line.rstrip("\r\n") for line in self._ref_record if DECLARATION.match(line))
+        state = declaration(declarations)
+        frame["isotope_declaration_text"] = "\n".join(declarations)
+        frame["isotope_layout"] = f"{self.valdtype}/{self.lineformat}"
+        self._source_footers = {str(filename): self._ref_record}
+        self._isotope_declaration = state
+        return annotate(frame, state, filename, getattr(self, "reference_fractions", None),
+                        _bibliography(self._ref_record))
 
     def _loads_long_extract_stellar_stream(self, filename, chunk_size=20_000):
         """Read a counted long extract-stellar file with bounded text memory."""
@@ -280,16 +317,12 @@ class ValdFile(LineList):
         chunks = []
         reference_keys = set()
         with open(filename, "r") as file:
-            header = file.readline()
-            while header and header.lstrip().startswith("WARNING"):
-                logger.warning(f"VALD {header.lstrip()}")
-                header = file.readline()
-
+            headings, preamble = self._read_head(file)
+            header, _, column_header = headings
+            preamble.extend(headings)
             n = self.parse_header(header)
             self.header = header
             self.valdtype = "extract_stellar"
-            file.readline()  # descriptive Lande-factor heading
-            column_header = file.readline()
             self.parse_columns(column_header)
             input_unit = self.unit
 
@@ -337,21 +370,23 @@ class ValdFile(LineList):
                 raise IOError(msg)
             self._ref_record = file.readlines()
 
-        linelist = pd.concat(chunks, ignore_index=True, copy=False)
+        linelist = (pd.concat(chunks, ignore_index=True, copy=False) if chunks else
+                    self.parse_linedata([], fmt="long", valdtype="extract_stellar"))
         self.atmo = self.parse_valdatmo(atmodata)
         self.abund = self.parse_abund(abunddata)
         linelist["nlte_flag"] = np.nan
         self.citation_info += self._format_references(reference_keys)
-        return linelist
+        return self._annotate(linelist, preamble, filename)
 
     def parse_nlines(self, lines, fmt, valdtype):
         if valdtype == "extract_stellar":
             pattern = r"^ '\S+',$"
         else:
-            pattern = r"\* oscillator|References"
-        pattern = re.compile(pattern)
-        for i in range(len(lines)):
-            if re.match(pattern, lines[i]):
+            pattern = r"^\s*References\s*:?"
+        pattern = re.compile(pattern, re.I)
+        n = len(lines) - 2
+        for i in range(2, len(lines)):
+            if pattern.match(lines[i]) or DECLARATION.match(lines[i]):
                 # Offset by the two header lines
                 n = i - 2
                 break
@@ -403,9 +438,9 @@ class ValdFile(LineList):
         medium = match.group(1)
         unit = match.group(2)
 
-        match = re.search(r"E_low\((.*?)\)", line)
+        match = re.search(r"(?:E_low|Ex(?:cit)?)\((.*?)\)", line)
         if match is None:
-            match = re.search(r"Excit\((.*?)\)", line)
+            raise ValdError(f"Could not identify excitation units in {line.strip()}")
         energy_unit = match.group(1)
 
         if medium == "air":
@@ -422,7 +457,7 @@ class ValdFile(LineList):
         elif unit == "nm":
             self.unit = u.nm
         elif unit == "cm^-1":
-            self.unit = 1 / u.cm
+            self.unit = u.cm**-1
         else:
             raise ValueError("Could not determine the unit of the wavelength")
 
@@ -524,7 +559,7 @@ class ValdFile(LineList):
             if fmt == "long":
                 linelist["e_upp"] /= conversion_factor
 
-        if fmt == "long":
+        if fmt == "long" and len(linelist):
             comment = [c.replace("'", "").strip() for c in comment]
             linelist["reference"] = comment
 
@@ -574,8 +609,11 @@ class ValdFile(LineList):
             linelist["error"] = error
 
         # Convert from whatever unit to Angstrom
-        factor = self.unit.to(u.AA)
-        linelist["wlcent"] *= factor
+        if self.unit.is_equivalent(1 / u.cm):
+            linelist["wlcent"] = (linelist["wlcent"].to_numpy() * self.unit).to_value(
+                u.AA, equivalencies=u.spectral())
+        else:
+            linelist["wlcent"] *= self.unit.to(u.AA)
         self.unit = "Angstrom"
         self.lineformat = fmt
 
@@ -636,7 +674,7 @@ class ValdFile(LineList):
         return self._format_references(references)
 
     @staticmethod
-    def _extract_reference_keys(lines, fmt):
+    def _reference_patterns(fmt):
         # A reference string holds entries made of a source number, an
         # optional tag and a bibliography key, e.g:
         # 1 wl:K14   1 gf:K14   1 K14   6 BA-J
@@ -674,7 +712,11 @@ class ValdFile(LineList):
         entry = re.compile(rf"\d+\s+({value}){end}")
         # For strings without any tagged entry, search behind a fixed column
         fallback = re.compile(rf"\s\d+ (?:\w+:)?({key})(?=[\s'])")
+        return block, entry, fallback, idiscard
 
+    @staticmethod
+    def _extract_reference_keys(lines, fmt):
+        block, entry, fallback, idiscard = ValdFile._reference_patterns(fmt)
         references = set()
         blocks = set()
         for line in lines:
@@ -760,7 +802,7 @@ class ValdFile(LineList):
                 line_header = '''                                             Damping parameters   Lande\nElm Ion       WL_air(A) Excit(eV) log gf*   Rad.  Stark    Waals  factor   References'''
         else:
             raise ValueError('VALD line format not recognized.')
-        list_save_content.append(line_header)
+        list_save_content.append(line_header.replace("WL_air", "WL_" + self.medium))
 
         if self.lineformat == 'long':
             if self.valdtype == 'extract_stellar':
@@ -780,7 +822,8 @@ class ValdFile(LineList):
                 def line_to_text(row):
                     width = 20 - len(row["species"])
                     return f"'{row['species']}',{row['wlcent']:{width}.5f},{row['excit']:9.3f},{row['gflog']:7.3f},{row['gamrad']:6.3f},{row['gamqst']:6.3f},{row['gamvw']:6.3f},{row['lande']:7.3f},'{row['reference']}'" 
-        line_text = list(self._lines.apply(line_to_text, axis=1).values)
+        rows, footer = self._export_references()
+        line_text = list(rows.apply(line_to_text, axis=1).values) if len(rows) else []
         list_save_content += line_text
         
         # Only for extract_stellar: add model and abund
@@ -798,7 +841,7 @@ class ValdFile(LineList):
             list_save_content += [abund_text]
         
         # 4. Output references
-        list_save_content += self._ref_record
+        list_save_content += footer
         list_save_content = [ele if ele[-1:] == '\n' else ele+'\n' for ele in list_save_content]
 
         if exists(filename) and not overwrite:
@@ -808,107 +851,72 @@ class ValdFile(LineList):
             with open(filename, 'w') as file:
                 file.writelines(list_save_content)
 
-    @staticmethod
-    def _get_ref_pair(vlist):
-        '''
-        Get the reference tag, description and number pairs.
-        '''
-        if vlist.lineformat == 'long':
-            ref_pair = [ele[29:].replace('iso:', '').replace('wl:', '').replace('gf:', '').split()[:-1] if 'hfs:' not in ele else ele[29:].replace('iso:', '').replace('wl:', '').replace('gf:', '').split()[:-2] for ele in vlist['reference']]
-        elif vlist.lineformat == 'short':
-            ref_pair = [ele.replace('iso:', '').replace('wl:', '').replace('gf:', '').split()[:-1] if 'hfs:' not in ele else ele.replace('iso:', '').replace('wl:', '').replace('gf:', '').split()[:-2] for ele in vlist['reference']]
-        ref_pair = [item for sublist in ref_pair for item in sublist]
-        pairs = [(ref_pair[i+1]+'|'+ref_pair[i], int(ref_pair[i])) for i in range(0, len(ref_pair), 2)]
-        # return pairs
-        ref_pair = list(set(pairs))
-        ref_pair = sorted(ref_pair, key=lambda x: x[1])
-        
-        ref_pair_dict = {}
-        ref_record_only = [ele[5:] for ele in vlist._ref_record[2:]]
-        for ele in ref_pair:
-            ref_pair_dict[ele[0].split('|')[0] + '|' + ref_record_only[ele[1]-1]] = [ref_record_only[ele[1]-1], ele[1]]
-
-        return ref_pair_dict
-
-    @staticmethod
-    def _merge_ref_pair(ref_pair_dict_1, ref_pair_dict_2):
-        '''
-        Merge two ref_pair
-        '''
-        new_count = len(ref_pair_dict_1) + 1
-        merge_ref_pair_dict = ref_pair_dict_1.copy()
-        for key in ref_pair_dict_2.keys():
-            if key in ref_pair_dict_1.keys():
-                ref_pair_dict_2[key].append(ref_pair_dict_1[key][-1])
-            else:
-                merge_ref_pair_dict[key+'_list2'] = [ref_pair_dict_2[key][0], new_count]
-                ref_pair_dict_2[key].append(new_count)
-                new_count += 1
-        return merge_ref_pair_dict, ref_pair_dict_2
-
-    @staticmethod
-    def _renew_ref_number(ref_string, ref_pair, lineformat):
-        if lineformat == 'long':
-            t = [ref_string[:29], ref_string[29:].split()]
-        elif lineformat == 'short':
-            t = [' ', ref_string.split()]
-        for i in range(0, len(t[1]), 2):
-            if i <= len(t[1])-3:
-                try:
-                    t[1][i] = str(ref_pair[t[1][i+1].replace('iso:', '').replace('wl:', '').replace('gf:', '') + '-' + t[1][i]][-1])
-                except:
-                    t[1][i] = '00'
-        t[1] = ' '.join(t[1])
-        t = ' '.join(t)
-        return t
+    def append(self, linelist):
+        # Keep the per-extraction bibliography with its original numbering.
+        # Remapping, when necessary, is confined to a temporary ASCII export.
+        footers = dict(getattr(self, "_source_footers", {}))
+        if isinstance(linelist, ValdFile):
+            footers.update(getattr(linelist, "_source_footers", {}))
+        super().append(linelist)
+        self._source_footers = footers
+        if self.valdtype == "extract_stellar":
+            fields = self.header.split(",")
+            fields[2] = str(len(self))
+            self.header = ",".join(fields)
+        return self
 
     @staticmethod
     def merge_list(vlist_1, vlist_2):
-        '''
-        Combine two VALD line list. The two line list must have the same short/long format.
-        Note that the code will use the metadata from vlist_1 as the ones in the combined line list.
-        Lines with same 'species', 'wlcent', 'gflog' and 'excit' will be treated as duplicated lines and removed.
-        Note: reference mismatch is known to be happen during line list merge.
-        '''
+        """Combine compatible VALD lists using source, transition and component evidence."""
+        if vlist_1.unit != vlist_2.unit or vlist_1.medium != vlist_2.medium:
+            raise ValueError("Unit and medium must match")
+        result = vlist_1.copy().append(vlist_2)
+        result._lines.reset_index(drop=True, inplace=True)
+        return result
 
-        # Check the format of the line lists.
-        if vlist_1.lineformat != vlist_2.lineformat:
-            raise ValueError('lineformat of the line lists not the same.')
-        if vlist_1.medium != vlist_2.medium:
-            raise ValueError('medium of the line lists not the same.')
-        if vlist_1.unit != vlist_2.unit:
-            raise ValueError('unit of the line lists not the same.')
-
-        vlist_1_use, vlist_2_use = deepcopy(vlist_1), deepcopy(vlist_2)
-
-        ref_pair_1 = ValdFile._get_ref_pair(vlist_1_use)
-        ref_pair_2 = ValdFile._get_ref_pair(vlist_2_use)
-        ref_pair_1, ref_pair_2 = ValdFile._merge_ref_pair(ref_pair_1, ref_pair_2)
-        ref_pair_2_final = {}
-        for key in ref_pair_2.keys():
-            ref_pair_2_final[key.split('|')[0]+'-'+str(ref_pair_2[key][1])] = ref_pair_2[key]
-
-        # Replace the reference numbers in vlist_2
-        vlist_2_use._lines['reference'] = vlist_2_use._lines['reference'].apply(ValdFile._renew_ref_number, ref_pair=ref_pair_2_final, lineformat=vlist_2_use.lineformat)
-
-        ref_record_combined = []
-        count = 1
-        num_length = len(str(len(ref_pair_1)))
-        for key in ref_pair_1.keys():
-            ref_record_combined.append(f"{count:{num_length}.0f}. {ref_pair_1[key][0]}")
-            count += 1
-        
-        vlist_1_use._ref_record = vlist_1_use._ref_record[:2] + ref_record_combined
-        
-        # Concat the two dfs
-        vlist_1_use._lines = pd.concat([vlist_1_use._lines, vlist_2_use._lines])
-        
-        vlist_1_use._lines = vlist_1_use._lines[~vlist_1_use._lines.duplicated(subset=['species', 'wlcent', 'gflog', 'excit'], keep='first')].sort_values('wlcent').reset_index(drop=True)
-        vlist_1_use.nlines = len(vlist_1_use)
-
-        if vlist_1_use.valdtype == 'extract_stellar':
-            header_split = vlist_1_use.header.split(',')
-            header_split[2] = f' {len(vlist_1_use)}'
-            vlist_1_use.header = ','.join(header_split)
-        
-        return vlist_1_use
+    def _export_references(self):
+        """Build consistent VALD bibliography numbers on a temporary export."""
+        states = set(self._lines["isotope_declaration"].fillna("missing"))
+        if len(states) > 1 or "contradictory" in states:
+            raise ValdError("Conflicting isotope declarations: save as .sme or select one extraction")
+        state = next(iter(states), self._isotope_declaration)
+        rows = self._lines
+        sources = list(dict.fromkeys(self._lines["isotope_source_id"].tolist()))
+        if len(sources) <= 1:
+            footer = self._source_footers.get(sources[0], self._ref_record) if sources else self._ref_record
+            footer = [line for line in footer if not DECLARATION.search(line)]
+        else:
+            # Keep numbered bibliography entries unambiguous across extractions.
+            by_number, remap = {}, {}
+            for source in sources:
+                mapping = {}
+                for n, description in _bibliography(self._source_footers.get(source, [])).items():
+                    new = n
+                    if n in by_number and description != by_number[n]:
+                        new = next((i for i, desc in by_number.items() if desc == description),
+                                   max(by_number) + 1)
+                    by_number[new] = description
+                    if new != n:
+                        mapping[n] = new
+                if mapping:
+                    remap[source] = mapping
+            if remap:
+                block, entry, _, _ = self._reference_patterns(self.lineformat)
+                refs = []
+                for ref, source in zip(rows["reference"], rows["isotope_source_id"]):
+                    if source in remap:
+                        match = block.search(ref)
+                        if not match:
+                            raise ValdError(f"Cannot renumber an ambiguous VALD reference from {source}: {ref}")
+                        def renumber(m):
+                            number = re.match(r"\d+", m[0])
+                            new = remap[source].get(int(number[0]), number[0])
+                            return str(new) + m[0][number.end():]
+                        ref = ref[:match.start()] + entry.sub(renumber, match[0]) + ref[match.end():]
+                    refs.append(ref)
+                rows = rows.assign(reference=refs)
+            footer = ["References:\n", *(f"{i:3}. {text}\n" for i, text in sorted(by_number.items()))]
+        if state in ("scaled", "unscaled"):
+            word = "NOT " if state == "unscaled" else ""
+            footer.insert(0, f"* oscillator strengths were {word}scaled by the solar isotopic ratios.\n")
+        return rows, footer
