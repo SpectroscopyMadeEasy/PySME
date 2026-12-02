@@ -19,11 +19,46 @@ older continuum-only scattering approximation, is deprecated. The Boolean
 `continuum_scattering_source` name is retained only as an alias: `False`
 selects mode `0`, while `True` selects deprecated mode `1` and warns.
 
-Mode `2` works only in LTE. While NLTE departure coefficients are loaded, even
-for a single element, SMElib uses the mode `0` Planck source for all lines and
-wavelengths, and PySME emits a `UserWarning`.
+With NLTE departure coefficients, mode `2` also needs the
+[safe NLTE interpolation](../concepts/nlte.md#safe-interpolation-opt-in) and
+SMElib 6.13.25:
+
+```py
+sme.nlte.safe_interpolation = True
+sme.continuum_scattering_mode = 2
+sme = synthesize_spectrum(sme)
+```
+
+One treatment is used for the whole spectrum:
+
+- LTE: mode `2`.
+- NLTE without the safe interpolation: the mode `0` Planck source for all lines
+  and wavelengths, and PySME emits a `UserWarning`.
+- NLTE with the safe interpolation: mode `2`, with the thermal source built from
+  the departure coefficients. The coefficients are used as given; the
+  statistical equilibrium is not solved again with the scattered radiation.
+- If a loaded departure coefficient is zero, negative or not finite, or the
+  thermal opacity is not positive at some wavelength and depth (strong
+  stimulated emission), the synthesis stops with an error and returns no
+  spectrum. Use mode `0` in that case.
+
+The safe interpolation also changes the departure coefficients themselves, so
+switch it on in both runs when you compare mode `0` with mode `2`.
+
+In spherical atmospheres mode `2` solves the scattering source with a moment
+method that uses a fixed Eddington factor of 1/3. For three MARCS giants
+(log g 0.5 to 3.0), in three windows between 3920 and 6180 A, it was compared
+with a direct solution along rays, in LTE and in NLTE, both evaluated at the same
+depth point. Normalized disk fluxes differed by at most 0.014, while the change
+from scattering itself reached about 0.25. Intensities of single rays near the
+limb (`specific_intensities_only`) differed by up to 30 %. NLTE was no less
+accurate than LTE.
 
 ## How to enable dynamical mu-spacing
+
+```{image} ../_static/features/mu_dynamic_rays.png
+:alt: Positions of the fixed and the dynamical rays at the edge of two giants
+```
 
 By default, PySME uses the `mu` values you set on `sme.mu` (or the class
 default) exactly as given. To instead have PySME recompute `mu` from the
@@ -132,6 +167,21 @@ current atmosphere's depth grid at every synthesis call, so each grazing ray
 is always anchored consistently to the model's physical layering rather than
 to a fixed external mu grid, removing this source of `logg`-dependent
 $\chi^2$ roughness.
+
+## How to restore the earlier hydrogen line profiles
+
+Since PySME 1.3 hydrogen lines are computed with Paul Barklem's HLINOP/HLINPROF
+code with the broadening mechanisms convolved. The earlier construction added
+them, which gave line profiles with an area above one for lines without Stehlé
+tables (Brackett and higher series). To reproduce earlier results:
+
+```python
+sme.h_line_profile = "legacy"   # default: "convolved"
+```
+
+```{image} ../_static/features/hydrogen_br11.png
+:alt: Br 11 in the solar model with the earlier and the new hydrogen line profiles
+```
 
 ## How to get the atmosphere grid
 

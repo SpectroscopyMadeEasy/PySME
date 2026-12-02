@@ -96,7 +96,7 @@ from IDL SME. It is recommend however to use the new variables.
     Mode `0` (the default) uses the Planck source and keeps the historical PySME behavior.
     Mode `1` uses the deprecated continuum-only scattering source.
     Mode `2` is the recommended scattering treatment and includes line opacity and emissivity in the source iteration.
-    It has no effect while NLTE departure coefficients are loaded; PySME then warns.
+    With NLTE departure coefficients it needs `sme.nlte.safe_interpolation = True`; otherwise PySME warns and uses the mode `0` source.
 :continuum_scattering_source:
     Deprecated Boolean alias. Setting it to `False` selects mode `0`; setting it to `True` selects mode `1` and emits a deprecation warning.
     New code should set `continuum_scattering_mode`, normally to `2` when scattering is required.
@@ -191,34 +191,19 @@ For more information see [system_info](../concepts/system_info.md).
     The wavelength medium of the hydrogen lines and the hydrogen continuum is
     taken from `sme.linelist.medium` (`"air"` or `"vac"`); line lists without
     a medium are taken as air (above 2000 Å), as for VALD.
-:h_occupation:
-    Occupation probabilities of the H I levels (Hummer & Mihalas 1988), off by
-    default. When on, each hydrogen line is weakened by the occupation
-    probability of its upper level, the tabulated profiles are cut at the
-    series limit, and the absorption from dissolved levels (pseudo-continuum
-    below the Balmer, Paschen, ... edges) is added to the continuum.
-:h_occupation_neutral_scale:
-    Scale of the neutral-perturber (hard-sphere) term of the occupation
-    probabilities when `h_occupation` is on. `0` (default) keeps only the
-    charged-perturber term; `1` is the Hummer & Mihalas (1988) value.
 :h_tb09:
     Balmer lines H10–H22: blend the Stehlé & Hutcheon profiles with those of
-    Tremblay & Bergeron (2009), which include the non-ideal (Hummer & Mihalas
-    critical field) cut and are computed 0.5–1.5 dex beyond Stehlé's last
-    tabulated density (the Inglis–Teller limit). Off by default; requires
-    SMElib >= 6.13.23 and the TB09 table (`h_tb09_file`). Meant to be
-    used with `h_occupation`:
+    Tremblay & Bergeron (2009) at high densities. Off by default; requires
+    SMElib >= 6.13.23 and the TB09 table (`h_tb09_file`):
 
     ```python
-    sme.h_occupation = True
     sme.h_tb09 = True
     sme.h_tb09_file = "/path/to/synspec/data/tremblay.dat"
     ```
 :h_tb09_window:
     `(dlo, dhi)` in dex below each line's last tabulated Stehlé density: the
     TB09 weight rises smoothly (3t² − 2t³) from 0 at `dlo` to 1 at `dhi`.
-    Default `(2.0, 1.5)`, the values that fitted H10–H22 in metal-poor dwarfs
-    and DESI turnoff stars best.
+    Default `(2.0, 1.5)`.
 :h_tb09_file:
     Path of the TB09 table as distributed with SYNSPEC (`data/tremblay.dat`,
     used unchanged), or `None` for `tremblay.dat` in the SMElib data

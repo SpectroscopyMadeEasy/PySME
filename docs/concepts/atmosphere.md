@@ -52,6 +52,10 @@ construct a fresh grid atmosphere.
 
 ## Spherical transfer on optical depth
 
+```{image} ../_static/features/sph_tau.png
+:alt: A giant synthesized in spherical geometry on the RHOX and on the TAU scale
+```
+
 With an SMElib build providing `InputModelEx` and the `SPH:TAU` capability,
 both spherical and plane-parallel transfer can use a reference optical-depth
 coordinate. For example:

@@ -22,14 +22,16 @@ PySME 1.3 is the last release series that supports Python 3.10.
 ### Opt-in features (off by default)
 
 These change results or add calculations, so they are off by default and the
-default behaviour of this version does not change. They are meant to become the
-defaults in the next major version.
+default behaviour of this version does not change. The dynamical mu-spacing and
+the safer NLTE interpolation are meant to become defaults in the next major
+version; for the spherical transfer on optical depth this is not decided.
 
 | Feature | Switch |
 | --- | --- |
 | Dynamical mu-spacing for spherical atmospheres (core rays and grazing rays placed from the atmosphere's depth grid) | `sme.mu_dynamic = True`, number of rays in `sme.nmu_dyn` (default `[15, 15]`) |
 | Spherical radiative transfer on the optical-depth scale (needs SMElib 6.13.25) | `sme.atmo.geom = "SPH"` together with `sme.atmo.depth = "TAU"` |
 | Safer NLTE grid interpolation: no extrapolation in the stellar parameters, log b along depth, and filling of grid nodes that were not computed (LTE where they cannot be filled) | `sme.nlte.safe_interpolation = True` |
+| Coherent continuum scattering together with NLTE (needs SMElib 6.13.25). An unusable departure coefficient or a non-positive thermal opacity stops the synthesis with an error | `sme.continuum_scattering_mode = 2` together with `sme.nlte.safe_interpolation = True` |
 
 ### Changed
 
@@ -113,12 +115,6 @@ defaults in the next major version.
   line-information cache key.
 - Added `h_line_profile` (`"convolved"`, default, or `"legacy"`) for the
   hydrogen line profiles.
-- Added `h_occupation` (off by default) for the occupation probabilities of
-  H I levels (Hummer & Mihalas 1988): hydrogen lines weakened by the
-  occupation probability of the upper level, cut at the series limit, and the
-  dissolved-level (pseudo-continuum) absorption added to the continuum; and
-  `h_occupation_neutral_scale` (default 0, i.e. charged perturbers only) for
-  the neutral-perturber term.
 - Added `continuum_scattering_mode` with values `0` (Planck source), `1`
   (deprecated continuum-only scattering), and `2` (line-inclusive scattering).
 - Added a manually dispatched wheel-build path that uploads artifacts for
@@ -152,9 +148,10 @@ defaults in the next major version.
   elements heavier than He, with the default `H=12` abundance type, only the
   logged value was wrong. The `FutureWarning`
   raised by these assignments is gone.
-- With NLTE departure coefficients loaded, `continuum_scattering_mode = 2` gives
-  the mode `0` result. PySME now emits a `UserWarning` in that case. The spectra
-  are unchanged.
+- With NLTE departure coefficients loaded, `continuum_scattering_mode = 2` gave
+  the mode `0` result without a message. It now works together with the safer
+  NLTE interpolation (see above); without that switch the spectra are unchanged
+  and PySME emits a `UserWarning`.
 - Fitting the wavelength of a line (`linelist n wlcent`) gave wrong results
   without a message, also for isolated lines: the finite-difference step was
   0.2 A, wider than the line, and the default step tolerance, which is relative
