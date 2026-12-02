@@ -29,11 +29,7 @@ defaults in the next major version.
 | --- | --- |
 | Dynamical mu-spacing for spherical atmospheres (core rays and grazing rays placed from the atmosphere's depth grid) | `sme.mu_dynamic = True`, number of rays in `sme.nmu_dyn` (default `[15, 15]`) |
 | Spherical radiative transfer on the optical-depth scale (needs SMElib 6.13.25) | `sme.atmo.geom = "SPH"` together with `sme.atmo.depth = "TAU"` |
-| Filling of NLTE grid nodes that were not computed, and LTE where they cannot be filled | `sme.nlte.fill_missing_nodes = True` |
-
-The two other NLTE changes in this release, no extrapolation of departure
-coefficients outside the grid and interpolation of log b along depth, have no
-switch.
+| Safer NLTE grid interpolation: no extrapolation in the stellar parameters, log b along depth, and filling of grid nodes that were not computed (LTE where they cannot be filled) | `sme.nlte.safe_interpolation = True` |
 
 ### Changed
 
