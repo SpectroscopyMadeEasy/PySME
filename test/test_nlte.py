@@ -11,7 +11,7 @@ import pytest
 
 from pysme.abund import Abund
 from pysme.linelist.vald import ValdFile
-from pysme.nlte import DirectAccessFile, Grid, NLTE, nlte
+from pysme.nlte import DirectAccessFile, Grid, NLTE, NLTEGridCoverageError, nlte
 from pysme.sme import SME_Structure as SME_Struct
 from pysme.sme_synth import SME_DLL
 from pysme.synthesize import Synthesizer, synthesize_spectrum
@@ -433,7 +433,6 @@ def _make_grid_for_matching_cache(selection="energy"):
     grid.lineindices = None
     grid.iused = None
     grid._active_match_key = None
-    grid.first_warning = True
     return grid
 
 
@@ -540,7 +539,6 @@ def _make_grid_for_edge_test(subgrid_teff=3):
     teff, b = _EDGE_TEFF, _EDGE_B
     grid = Grid.__new__(Grid)
     grid.elem = "Fe"
-    grid.first_warning = True
     grid.depth_name = "rhox"
     grid.iused = np.arange(nlevel)
     grid.subgrid_size = [1, subgrid_teff, 1, 1]
@@ -565,17 +563,26 @@ def _edge_coefficients(teff, subgrid_teff=3):
     return grid, np.asarray(subgrid)
 
 
+def _edge_get(teff, logg=4.0, rabund=0.0, monh=0.0, grid=None):
+    """Go through Grid.get, which is what a synthesis calls."""
+    if grid is None:
+        grid = _make_grid_for_edge_test()
+        grid.limits, grid.bgrid = {}, None
+        grid.scaled_rel_abund = lambda abund: abund
+    return grid, np.asarray(grid.get(rabund, teff, logg, monh, {"rhox": _EDGE_DEPTH}))
+
+
 @pytest.mark.parametrize(
     "teff, expected",
     [
-        (3850.0, 1.1),  # uniform interior interval, unchanged by the fix
+        (3800.0, 1.0),  # the lowest node itself
+        (3850.0, 1.1),  # uniform interior interval
         (4010.0, 1.3 + 0.7 * 10 / 250),  # non-uniform interval: bracket is 4000/4250
-        (3700.0, 0.8),  # below the lowest node: extrapolate from 3800/3900
-        (4400.0, 2.0 + 0.7 * 150 / 250),  # above the highest node: extrapolate from 4000/4250
+        (4250.0, 2.0),  # the highest node itself
     ],
 )
-def test_nlte_grid_interpolation_near_edges(teff, expected):
-    grid, subgrid = _edge_coefficients(teff)
+def test_nlte_grid_interpolation_inside_grid(teff, expected):
+    _, subgrid = _edge_get(teff)
 
     assert subgrid.shape == (_EDGE_DEPTH.size, 2)
     np.testing.assert_allclose(subgrid[:, 0], expected, rtol=1e-12)
@@ -591,11 +598,133 @@ def test_nlte_grid_cache_includes_bracketing_nodes():
     assert 4250.0 in grid._points[1]
 
 
-def test_nlte_grid_warns_only_outside_grid(caplog):
-    with caplog.at_level("WARNING"):
-        _edge_coefficients(4010.0)
-    assert "Extrapolate on Fe NLTE grid" not in caplog.text
+@pytest.mark.parametrize(
+    "kwargs, axis",
+    [
+        ({"teff": 3700.0}, "Teff"),  # below the lowest node
+        ({"teff": 4400.0}, "Teff"),  # above the highest node
+        ({"teff": 4010.0, "logg": 4.5}, "logg"),  # axis with a single node
+        ({"teff": 4010.0, "monh": -1.0}, "[M/H]"),
+        ({"teff": 4010.0, "rabund": 0.3}, "[X/Fe]"),
+        ({"teff": np.nan}, "Teff"),
+    ],
+)
+def test_nlte_grid_does_not_extrapolate_in_parameters(kwargs, axis):
+    with pytest.raises(NLTEGridCoverageError) as error:
+        _edge_get(**kwargs)
+
+    assert axis in str(error.value)
+
+
+def test_nlte_grid_coverage_is_not_taken_from_the_cache():
+    # A cached subgrid must not hide that a later request is outside the grid
+    grid, _ = _edge_get(4010.0)
+    with pytest.raises(NLTEGridCoverageError):
+        _edge_get(4300.0, grid=grid)
+    _, subgrid = _edge_get(3850.0, grid=grid)
+    np.testing.assert_allclose(subgrid[:, 0], 1.1, rtol=1e-12)
+
+
+def test_nlte_grid_edges_allow_single_precision_rounding():
+    # Grid axes are stored as float32; 4.2 is then 4.19999980926...
+    grid = _make_grid_for_edge_test()
+    grid.limits, grid.bgrid = {}, None
+    grid.scaled_rel_abund = lambda abund: abund
+    grid._grav = np.array([4.2], dtype=np.float32)
+
+    _, subgrid = _edge_get(4250.0 + 1e-4, logg=4.2, rabund=1e-7, grid=grid)
+
+    np.testing.assert_allclose(subgrid[:, 0], 2.0, rtol=1e-12)
+
+
+def _steep_depth_grid():
+    """Departure coefficients falling by many orders of magnitude with depth,
+    as for high levels at the top of cool giant models."""
+    grid = _make_grid_for_edge_test()
+    grid.limits, grid.bgrid = {}, None
+    grid.scaled_rel_abund = lambda abund: abund
+    profile = np.array([1e12, 4e10, 1e7, 3e3, 1.2, 1.0])
+    grid.directory = {name: np.tile(profile, (2, 1)) for name in grid.directory}
+    return grid, profile
+
+
+def test_nlte_depth_interpolation_stays_positive_between_nodes():
+    grid, profile = _steep_depth_grid()
+    nodes = np.log10(_EDGE_DEPTH)
+    target = 10 ** (0.5 * (nodes[1:] + nodes[:-1]))
+
+    subgrid = np.asarray(grid.get(0.0, 4010.0, 4.0, 0.0, {"rhox": target}))
+
+    # linear in log10(b): the geometric mean of the two neighbouring nodes
+    np.testing.assert_allclose(
+        subgrid[:, 0], np.sqrt(profile[1:] * profile[:-1]), rtol=1e-12
+    )
+
+
+def test_nlte_depth_interpolation_holds_the_edge_values():
+    grid, profile = _steep_depth_grid()
+    target = np.array([_EDGE_DEPTH[0] / 100, _EDGE_DEPTH[-1] * 100])
+
+    subgrid = np.asarray(grid.get(0.0, 4010.0, 4.0, 0.0, {"rhox": target}))
+
+    np.testing.assert_allclose(subgrid[:, 0], profile[[0, -1]], rtol=1e-12)
+
+
+class _LeavingGrid(_FakeRuntimeGrid):
+    """Outside the grid whenever teff > 6000 K."""
+
+    def get(self, abund, teff, logg, monh, atmo):
+        if teff > 6000:
+            raise NLTEGridCoverageError(
+                "Ca NLTE grid does not cover Teff=%g." % teff, ("Teff above",)
+            )
+        return self._bmat
+
+
+def _setup_leaving_grid(monkeypatch):
+    sme = make_minimum_structure()
+    sme.nlte.set_nlte("Ca", "marcs2012p_t1.0_Ca.grd")
+    grid = _LeavingGrid(
+        iused=[True], linerefs=[[0, 1]], lineindices=[0], bmat=np.ones((4, 2))
+    )
+    monkeypatch.setattr(NLTE, "get_grid", lambda self, sme_obj, elem, lfs: grid)
+    return sme
+
+
+def test_update_coefficients_outside_grid_uses_lte_and_keeps_element(
+    monkeypatch, caplog
+):
+    sme = _setup_leaving_grid(monkeypatch)
+    dll = _FakeDLL()
+    sme.teff = 6500
 
     with caplog.at_level("WARNING"):
-        _edge_coefficients(4400.0)
-    assert "Extrapolate on Fe NLTE grid" in caplog.text
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+        sme.teff = 6600  # a fit moving further out must not repeat the warning
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+
+    assert dll.departure_calls == []
+    assert dll.reset_calls == 2
+    assert "Ca" in sme.nlte.elements
+    assert caplog.text.count("Ca is computed in LTE") == 1
+
+    sme.teff = 5000  # back inside: NLTE is applied again
+    sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+    assert [index for _, index in dll.departure_calls] == [0]
+
+    caplog.clear()
+    sme.teff = 6500  # leaving again warns again
+    with caplog.at_level("WARNING"):
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+    assert caplog.text.count("Ca is computed in LTE") == 1
+
+
+def test_update_coefficients_outside_grid_raises_in_strict_mode(monkeypatch):
+    sme = _setup_leaving_grid(monkeypatch)
+    sme.nlte.strict = True
+    sme.teff = 6500
+
+    with pytest.raises(RuntimeError, match="does not cover Teff"):
+        sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
+
+    assert "Ca" in sme.nlte.elements

@@ -41,9 +41,18 @@ The grid has 6 dimensions.
     The NLTE departure coefficients describing how much
     it varies from the LTE calculation
 
-We then perform linear interpolation to the stellar parameters
-we want to model. And we then perform a cubic spline fit to the depth scale
-of the model atmosphere we specified (See [](atmosphere)).
+For each grid model, we first interpolate the logarithm of the departure
+coefficients linearly to the depth scale of the model atmosphere (see
+[](atmosphere)). Departure coefficients can change by many orders of magnitude
+between depth points; interpolating the logarithm keeps them positive. Outside
+the depth range of the grid model, the value at its edge is used.
+
+We then perform linear interpolation to the stellar parameters and the
+abundance we want to model.
+
+Departure coefficients are never extrapolated in these parameters. If `teff`,
+`logg`, `monh` or the relative abundance is outside the grid, the element is
+computed in LTE (see [](#fallback-behaviour-and-strict-mode)).
 
 We then use the linelist to find only the relevant transitions in the grid,
 and pass the departure coefficients for each line to the C library.
@@ -125,6 +134,15 @@ This LTE fallback currently happens in cases such as:
 
 - the line list is short-format VALD data and therefore lacks the level metadata required for NLTE matching
 - an element was requested for NLTE, but no usable NLTE lines were matched for that element in the current line list
+- the effective temperature, gravity, metallicity or relative abundance is outside the NLTE grid of an element
+
+In the last case only the current synthesis uses LTE. The element stays in
+`sme.nlte`, and NLTE is applied again once the grid covers the parameters. The
+warning is repeated only after the parameters have been back inside the grid or
+have left it in a different direction. The lines of that element are not marked
+in `sme.nlte.flags`. A fit whose parameters cross a grid edge switches between
+NLTE and LTE there, so the synthetic spectrum can change abruptly; check the
+warnings of such fits.
 
 If you want these situations to stop the run instead of silently proceeding in LTE, enable strict mode:
 

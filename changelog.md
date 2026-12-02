@@ -146,11 +146,22 @@ PySME 1.3 is the last release series that supports Python 3.10.
   since the calculation does not use it. Files saved earlier keep the citation
   text stored in them.
 - Fix NLTE grid interpolation at and near grid edges (#39). Below the lowest
-  node the coefficients were taken from the highest node; above the highest
-  node they were held at the edge value instead of extrapolated; on
-  non-uniform axes the bracketing node could be missing from the cache, so
-  values inside the grid were extrapolated. Results at interior points with
-  both bracketing nodes cached are unchanged. Added regression tests.
+  node the coefficients were taken from the highest node, and on non-uniform
+  axes the bracketing node could be missing from the cache, so values inside
+  the grid were extrapolated. Results at interior points with both bracketing
+  nodes cached are unchanged by this fix. Added regression tests.
+- NLTE departure coefficients are no longer extrapolated in `teff`, `logg`,
+  `monh` or the relative abundance. Outside the grid of an element, that element
+  is computed in LTE with a warning, and `sme.nlte.strict = True` raises an
+  error instead. It stays in `sme.nlte`, so NLTE returns when the grid covers
+  the parameters again. 1.2 held the value of the highest node above the grid,
+  and 1.3.0rc1 to rc4 extrapolated linearly; either could use coefficients the
+  grid does not provide, and the extrapolation could make them negative.
+- Along depth, the logarithm of the departure coefficients is now interpolated
+  linearly, and the edge value is used outside the depth range of a grid model.
+  The earlier cubic spline through the coefficients themselves could return
+  negative values, also inside the grid (seen for Fe in cool giants). NLTE
+  spectra change slightly.
 - Guard against silently re-interpolating a populated grid atmosphere when an
   absolute abundance pattern changes `sme.monh`; PySME records the
   interpolation metallicity and freezes the existing structure when the

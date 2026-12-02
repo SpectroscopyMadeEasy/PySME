@@ -44,6 +44,15 @@ def _validate_nlte_linelist(linelist, elem, selection):
         message += f" Requested element: {elem}."
     raise ValueError(message)
 
+class NLTEGridCoverageError(ValueError):
+    """The NLTE grid does not cover the requested stellar parameters or abundance"""
+
+    def __init__(self, message, key=()):
+        super().__init__(message)
+        #:tuple(str): which axes are outside and on which side
+        self.key = key
+
+
 class DirectAccessFile:
     """
     This function reads a single record from binary file that has the following
@@ -376,7 +385,6 @@ class Grid:
         #:str: citations in bibtex format, if known
         self.citation_info = ""
 
-        self.first_warning = True
         self._match_cache = {}
         self._active_match_key = None
         self._cache_grid_metadata()
@@ -493,7 +501,6 @@ class Grid:
         #:str: citations in bibtex format, if known
         self.citation_info = self._grid_citation_info
 
-        self.first_warning = True
         self._refresh_matching(sme, key=key)
 
     def solar_rel_abund(self, abund, elem):
@@ -527,8 +534,43 @@ class Grid:
         rabund = sel - sfe
         return rabund
 
+    def _clip_to_grid(self, rabund, teff, logg, monh):
+        """Check that the grid covers the target; departure coefficients are
+        never extrapolated in the stellar parameters or the abundance.
+
+        Returns the values clipped to the grid axes. The clipping only absorbs
+        rounding (the axes are stored in single precision).
+
+        Raises
+        ------
+        NLTEGridCoverageError
+            If any value is outside the grid, or is not a number.
+        """
+        axes = (
+            ("[X/Fe]", self._xfe, rabund, 1e-4),
+            ("Teff", self._teff, teff, 1e-2),
+            ("logg", self._grav, logg, 1e-4),
+            ("[M/H]", self._feh, monh, 1e-4),
+        )
+        values, outside, key = [], [], []
+        for name, axis, value, tolerance in axes:
+            low, high = float(np.min(axis)), float(np.max(axis))
+            if not low - tolerance <= value <= high + tolerance:
+                outside.append(
+                    f"{name}={float(value):.4g} (grid: {low:.4g} to {high:.4g})"
+                )
+                key.append(f"{name} {'below' if value < low else 'above'}")
+            values.append(min(max(value, low), high))
+        if outside:
+            raise NLTEGridCoverageError(
+                f"The {self.elem} NLTE grid does not cover {', '.join(outside)}.",
+                tuple(key),
+            )
+        return values
+
     def get(self, abund, teff, logg, monh, atmo):
         rabund = self.scaled_rel_abund(abund)
+        rabund, teff, logg, monh = self._clip_to_grid(rabund, teff, logg, monh)
 
         if (len(self.limits) == 0 or not (
             (self.limits["xfe"][0] <= rabund <= self.limits["xfe"][-1])
@@ -918,7 +960,7 @@ class Grid:
 
         param = [rabund, teff, logg, monh]
         # index of the lower node of the interval containing the target, clipped to
-        # the first/last interval outside the cached nodes (linear extrapolation);
+        # the first/last interval (a target on the highest node);
         iabund, iteff, ilogg, imonh = [
             min(max(int(np.searchsorted(pts, p, side="right")) - 1, 0), max(len(pts) - 2, 0))
             for pts, p in zip(self._points, param)
@@ -946,46 +988,17 @@ class Grid:
             xp = self.depth[imonh + f, ilogg + g, iteff + t, :]
             yp = self.bgrid[l, :, iabund + x, iteff + t, ilogg + g, imonh + f]
             xp = np.log10(xp)
-            grid[x, t, g, f, :, l] = interpolate.interp1d(
-                xp,
-                yp,
-                bounds_error=False,
-                fill_value="extrapolate",
-                kind="cubic",
-            )(target_depth)
-
-        # Check if we need to extrapolate
-        if any(
-            [t < min(p) or t > max(p) for t, p in zip(target, points) if len(p) > 0]
-        ):
-            if self.first_warning:
-                def _format_scalar(value):
-                    try:
-                        return f"{float(value):.3f}"
-                    except (TypeError, ValueError):
-                        return str(value)
-
-                def _format_axis(values):
-                    values = np.asarray(values)
-                    if values.size == 0:
-                        return "[]"
-                    return "[" + ", ".join(_format_scalar(v) for v in values) + "]"
-
-                logger.warning(
-                    "Extrapolate on %s NLTE grid:\n"
-                    "requested rabund=%s, Teff=%s, logg=%s, [M/H]=%s\n"
-                    "grid spans rabund=%s, Teff=%s, logg=%s, [M/H]=%s",
-                    self.elem,
-                    _format_scalar(rabund),
-                    _format_scalar(teff),
-                    _format_scalar(logg),
-                    _format_scalar(monh),
-                    _format_axis(points[0]),
-                    _format_axis(points[1]),
-                    _format_axis(points[2]),
-                    _format_axis(points[3]),
-                )
-                self.first_warning = False
+            # Outside the depth range of the model, hold the edge value
+            depth = np.clip(target_depth, xp.min(), xp.max())
+            # Departure coefficients can change by many orders of magnitude
+            # between depth points. Interpolating their logarithm keeps them
+            # positive. Zeros (models missing from a grid) stay linear.
+            if np.all(yp > 0):
+                grid[x, t, g, f, :, l] = 10 ** interpolate.interp1d(
+                    xp, np.log10(yp)
+                )(depth)
+            else:
+                grid[x, t, g, f, :, l] = interpolate.interp1d(xp, yp)(depth)
 
         # Some grids have only one value in that direction
         # Usually in abundance. Then we need to remove that dimension
@@ -1012,13 +1025,8 @@ class Grid:
             subgrid = subgrid[0]
         elif method == "order":
             for p, t in zip(points, target):
-                grid = interpolate.interp1d(
-                    p,
-                    grid,
-                    axis=0,
-                    bounds_error=False,
-                    fill_value="extrapolate",
-                )(t)
+                # bounds_error: never extrapolate (get() has checked the range)
+                grid = interpolate.interp1d(p, grid, axis=0, bounds_error=True)(t)
             subgrid = grid
         return subgrid
 
@@ -1246,7 +1254,19 @@ class NLTE(Collection):
                 )
                 marked_for_removal += [elem]
                 continue
-            bmat = grid.get(sme.abund, sme.teff, sme.logg, sme.monh, sme.atmo)
+            try:
+                bmat = grid.get(sme.abund, sme.teff, sme.logg, sme.monh, sme.atmo)
+            except NLTEGridCoverageError as exc:
+                # LTE for this call only. The element stays in the NLTE setup,
+                # so NLTE is applied again once the grid covers the parameters.
+                # Warn once until then, not at every iteration of a fit.
+                if self.strict or getattr(grid, "coverage_warned", None) != exc.key:
+                    self._handle_lte_fallback(
+                        RuntimeError, f"{exc} {elem} is computed in LTE."
+                    )
+                grid.coverage_warned = exc.key
+                continue
+            grid.coverage_warned = None
             if bmat is None or grid.linerefs.size == 0:
                 self._handle_lte_fallback(
                     RuntimeError,
