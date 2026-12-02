@@ -1204,6 +1204,16 @@ static PyObject *smelib_GetModelInputCapabilities(PyObject *self, PyObject *args
     return PyUnicode_FromString(model_input_capabilities());
 }
 
+static char smelib_GetContinuumScatteringCapabilities_docstring[] =
+    "Return the regimes supported by continuum-scattering mode 2";
+static PyObject *smelib_GetContinuumScatteringCapabilities(PyObject *self, PyObject *args)
+{
+    SME_ModelInputFunction function =
+        lookup_optional_model_input("GetContinuumScatteringCapabilities");
+    const char *result = function == NULL ? NULL : function(0, NULL);
+    return PyUnicode_FromString(result == NULL || result[0] == '\0' ? "LTE" : result);
+}
+
 static char smelib_InputModelEx_docstring[] =
     "Read a model atmosphere with explicit geometry and depth scale";
 static PyObject *smelib_InputModelEx(PyObject *self, PyObject *args,
@@ -2390,6 +2400,7 @@ static PyMethodDef module_methods[] = {
     {"SetAdaptiveTransferGridMode", smelib_SetAdaptiveTransferGridMode, METH_VARARGS, smelib_SetAdaptiveTransferGridMode_docstring},
     {"SelectStrongLinesByBins", smelib_SelectStrongLinesByBins, METH_VARARGS, smelib_SelectStrongLinesByBins_docstring},
     {"SetContinuumScatteringSourceMode", smelib_SetContinuumScatteringSourceMode, METH_VARARGS, smelib_SetContinuumScatteringSourceMode_docstring},
+    {"GetContinuumScatteringCapabilities", smelib_GetContinuumScatteringCapabilities, METH_NOARGS, smelib_GetContinuumScatteringCapabilities_docstring},
     {"SetContinuumOpacityGrid", smelib_SetContinuumOpacityGrid, METH_VARARGS, smelib_SetContinuumOpacityGrid_docstring},
     {"GetContinuumOpacityGridStats", smelib_GetContinuumOpacityGridStats, METH_NOARGS, smelib_GetContinuumOpacityGridStats_docstring},
     {"SetEosWarmStartMode", smelib_SetEosWarmStartMode, METH_VARARGS, smelib_SetEosWarmStartMode_docstring},

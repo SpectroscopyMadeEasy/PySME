@@ -9,7 +9,8 @@ import warnings
 import hashlib
 import inspect
 from contextlib import contextmanager, redirect_stdout
-from functools import wraps
+from contextvars import ContextVar
+from functools import partial, wraps
 
 import numpy as np
 from scipy.constants import speed_of_light
@@ -339,6 +340,94 @@ def _configure_adaptive_transfer_grid(dll, sme):
         )
 
 
+_scattering_warning_handler = ContextVar("scattering_warning_handler", default=None)
+
+
+def _once_per_scattering_workflow(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        if _scattering_warning_handler.get() is not None:
+            return function(*args, **kwargs)
+
+        warned = False
+
+        def warn_once(message):
+            nonlocal warned
+            if not warned:
+                warned = True
+                warnings.warn(message, UserWarning, stacklevel=3)
+
+        token = _scattering_warning_handler.set(warn_once)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _scattering_warning_handler.reset(token)
+
+    return wrapped
+
+
+def _supports_nlte_scattering(dll):
+    getter = getattr(dll, "GetContinuumScatteringCapabilities", None)
+    return getter is not None and "NLTE" in getter().split(",")
+
+
+def _configure_continuum_scattering(dll, sme):
+    mode = sme.continuum_scattering_mode
+    if mode == 2 and np.any(dll.GetNLTEflags()):
+        warn = _scattering_warning_handler.get()
+        if not _supports_nlte_scattering(dll):
+            warn(
+                "continuum_scattering_mode = 2 has no effect while NLTE departure "
+                "coefficients are active: the Planck continuum source (mode 0) "
+                "is used for all lines and wavelengths. Turn NLTE off to use "
+                "mode 2."
+            )
+        elif not sme.nlte.safe_interpolation:
+            mode = 0
+            warn(
+                "continuum_scattering_mode = 2 with NLTE requires "
+                "sme.nlte.safe_interpolation = True. Using mode 0 for all "
+                "lines and wavelengths."
+            )
+    dll.SetContinuumScatteringSourceMode(mode)
+
+
+def _load_nlte_departures(sme, dll, lfs_nlte, line_index_map):
+    try:
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte, line_index_map=line_index_map)
+    except Exception:
+        dll.ResetDepartureCoefficients()
+        raise
+    dll._nlte_departures_safe = sme.nlte.safe_interpolation
+
+
+def _needs_safe_departures(sme, dll):
+    return (
+        sme.continuum_scattering_mode == 2
+        and sme.nlte.safe_interpolation
+        and getattr(dll, "_nlte_departures_safe", None) is False
+        and _supports_nlte_scattering(dll)
+        and np.any(dll.GetNLTEflags())
+    )
+
+
+def _resident_line_masks(sme):
+    if "use_indices" in sme.linelist._lines.columns:
+        selected = np.asarray(sme.linelist["use_indices"], dtype=bool)
+    else:
+        selected = np.ones(len(sme.linelist), dtype=bool)
+    discarded = np.asarray(
+        getattr(sme, "line_ion_mask", np.zeros(len(sme.linelist), dtype=bool)),
+        dtype=bool,
+    )
+    if discarded.shape != (len(sme.linelist),):
+        raise RuntimeError(
+            "Stored SMElib line discard mask does not match the Python line list"
+        )
+    return selected, discarded
+
+
+@serialized_smelib_session
 def _compute_almax_lineinfo_for_sme(sub_sme):
     """Worker for ALMAX/range preselection on a sub-linelist."""
     synth = Synthesizer()
@@ -355,6 +444,8 @@ def _compute_almax_lineinfo_for_sme(sub_sme):
     dll.Ionization(0)
     dll.SetVWscale(sub_sme.gam6)
     dll.SetH2broad(sub_sme.h2broad)
+    # ALMAX is an opacity ratio: skip the scattering solve, whatever the mode.
+    dll.SetContinuumScatteringSourceMode(0)
 
     wran = np.asarray(sub_sme.wran, dtype=float)
     if wran.ndim == 1:
@@ -378,6 +469,15 @@ def _compute_almax_lineinfo_for_sme(sub_sme):
         "line_range": np.asarray(line_range, dtype=np.float64),
         "line_ion_mask": np.asarray(line_ion_mask, dtype=bool),
     }
+
+
+def _compute_cdr_with_scattering_warning(sme, synth):
+    messages = []
+    token = _scattering_warning_handler.set(messages.append)
+    try:
+        return synth.synthesize_spectrum(sme), messages[:1]
+    finally:
+        _scattering_warning_handler.reset(token)
 
 
 def _compute_linelist_hash(linelist, h_line_state=None):
@@ -1341,6 +1441,7 @@ class Synthesizer:
             "almax_bin_width": almax_bin_width,
         }
 
+    @serialized_smelib_session
     @_with_line_info_in_wavelength_order
     def update_almax(
         self,
@@ -1489,7 +1590,7 @@ class Synthesizer:
                     disable=not show_progress_bars,
                 )
             else:
-                with redirect_stdout(open("/dev/null", "w")):
+                with open(os.devnull, "w") as devnull, redirect_stdout(devnull):
                     results = pqdm(
                         sub_sme,
                         _compute_almax_lineinfo_for_sme,
@@ -1588,6 +1689,7 @@ class Synthesizer:
     
     # @profile
     @serialized_smelib_session
+    @_once_per_scattering_workflow
     @_with_lines_in_wavelength_order
     def synthesize_spectrum(
         self,
@@ -1964,7 +2066,8 @@ class Synthesizer:
         dll.SetLibraryPath()
         _configure_continuum_opacity_grid(dll, sme)
         _configure_adaptive_transfer_grid(dll, sme)
-        dll.SetContinuumScatteringSourceMode(sme.continuum_scattering_mode)
+        if sme.continuum_scattering_mode != 2:
+            dll.SetContinuumScatteringSourceMode(sme.continuum_scattering_mode)
         if passLineList:
             line_selection_mask = np.ones(len(sme.linelist), dtype=bool)
             linelist_for_smelib = sme.linelist
@@ -2056,25 +2159,7 @@ class Synthesizer:
             # Reuse the mapping associated with the line list already resident
             # in this SMElib instance.  This keeps ``passLineList=False``
             # compatible while retaining the same index contract.
-            if "use_indices" in sme.linelist._lines.columns:
-                line_selection_mask = np.asarray(
-                    sme.linelist["use_indices"], dtype=bool
-                )
-            else:
-                line_selection_mask = np.ones(len(sme.linelist), dtype=bool)
-
-            full_line_ion_mask = np.asarray(
-                getattr(
-                    sme,
-                    "line_ion_mask",
-                    np.zeros(len(sme.linelist), dtype=bool),
-                ),
-                dtype=bool,
-            )
-            if full_line_ion_mask.shape != (len(sme.linelist),):
-                raise RuntimeError(
-                    "Stored SMElib line discard mask does not match the Python line list"
-                )
+            line_selection_mask, full_line_ion_mask = _resident_line_masks(sme)
             line_index_map = _build_smelib_line_index_map(
                 full_line_ion_mask[line_selection_mask]
             )
@@ -2131,26 +2216,12 @@ class Synthesizer:
         if passAtmosphere:
             dll.SetVWscale(sme.gam6)
             dll.SetH2broad(sme.h2broad)
-        if passNLTE:
-            sme.nlte.update_coefficients(
-                sme,
-                dll,
-                self.lfs_nlte,
-                line_index_map=line_index_map,
-            )
-        # Ask SMElib rather than sme.nlte: coefficients can remain loaded from
-        # an earlier call, and requested NLTE can end up with none loaded.
-        if sme.continuum_scattering_mode == 2 and np.any(dll.GetNLTEflags()):
-            # SMElib applies mode 2 only while no departure coefficients are
-            # loaded; with any of them it silently uses the mode 0 source.
-            warnings.warn(
-                "continuum_scattering_mode = 2 has no effect while NLTE departure "
-                "coefficients are active: the Planck continuum source (mode 0) "
-                "is used for all lines and wavelengths. Turn NLTE off to use "
-                "mode 2.",
-                UserWarning,
-                stacklevel=2,
-            )
+        if passNLTE or _needs_safe_departures(sme, dll):
+            _load_nlte_departures(sme, dll, self.lfs_nlte, line_index_map)
+        # Configure the shared native state after loading coefficients and before
+        # deferred ALMAX. Leave it intact for the segments that consume its cache.
+        if sme.continuum_scattering_mode == 2:
+            _configure_continuum_scattering(dll, sme)
 
         if defer_almax_to_main_dll:
             # Prepare the first requested segment exactly as synthesize_segment
@@ -2228,6 +2299,7 @@ class Synthesizer:
                 contribution_function=contribution_function,
                 compute_lineinfo=compute_lineinfo,
                 opacity_is_prepared=(il == prepared_opacity_segment),
+                _scattering_configured=True,
             )
         for il in segments:
             if "wave" not in sme or len(sme.wave[il]) == 0:
@@ -2471,6 +2543,7 @@ class Synthesizer:
 
     # @profile
     @serialized_smelib_session
+    @_once_per_scattering_workflow
     def synthesize_segment(
         self,
         sme,
@@ -2482,6 +2555,7 @@ class Synthesizer:
         contribution_function=False,
         compute_lineinfo=True,
         opacity_is_prepared=False,
+        _scattering_configured=False,
     ):
         """Create the synthetic spectrum of a single segment
 
@@ -2511,6 +2585,12 @@ class Synthesizer:
         """        
         logger.debug("Segment %i out of %i", segment, sme.nseg)
         dll = self.get_dll(dll_id)
+        if not _scattering_configured:
+            if _needs_safe_departures(sme, dll):
+                selected, discarded = _resident_line_masks(sme)
+                line_index_map = _build_smelib_line_index_map(discarded[selected])
+                _load_nlte_departures(sme, dll, self.lfs_nlte, line_index_map)
+            _configure_continuum_scattering(dll, sme)
 
         # Input Wavelength range and Opacity
         vrad_seg = sme.vrad[segment] if sme.vrad[segment] is not None else 0
@@ -2679,6 +2759,8 @@ class Synthesizer:
         sme.first_segment = False
         return wint, sint, cint, central_depth, line_range, opacity
     
+    @serialized_smelib_session
+    @_once_per_scattering_workflow
     @_with_line_info_in_wavelength_order
     def update_cdr(
         self,
@@ -2812,16 +2894,27 @@ class Synthesizer:
                     sub_sme[i].linelist = sub_linelist[i]
 
                 try:
+                    compute = partial(_compute_cdr_with_scattering_warning, synth=self)
+                    error_options = (
+                        {"exception_behaviour": "immediate"}
+                        if sme.continuum_scattering_mode == 2
+                        and sme.nlte.safe_interpolation
+                        else {}
+                    )
                     if pysme_out:
-                        sub_sme = pqdm(sub_sme, self.synthesize_spectrum, n_jobs=n_jobs, disable=not show_progress_bars)
+                        sub_sme = pqdm(
+                            sub_sme, compute, n_jobs=n_jobs,
+                            disable=not show_progress_bars, **error_options,
+                        )
                     else:
                         with open(os.devnull, "w") as devnull:
                             with redirect_stdout(devnull):
                                 sub_sme = pqdm(
                                     sub_sme,
-                                    self.synthesize_spectrum,
+                                    compute,
                                     n_jobs=n_jobs,
                                     disable=not show_progress_bars,
+                                    **error_options,
                                 )
                 except Exception as exc:
                     if not _is_parallel_environment_error(exc):
@@ -2845,8 +2938,10 @@ class Synthesizer:
                     )
                     stack_linelist = _run_serial_cdr(sub_sme_init)
                 else:
-                    for i in range(N_chunk):
-                        sub_linelist[i] = sub_sme[i].linelist
+                    for i, (result, messages) in enumerate(sub_sme):
+                        sub_linelist[i] = result.linelist
+                        for message in messages:
+                            _scattering_warning_handler.get()(message)
                     stack_linelist = deepcopy(sub_linelist[0])
                     stack_linelist._lines = pd.concat([ele._lines for ele in sub_linelist])
                     # logger.info(f'{sub_linelist}')
