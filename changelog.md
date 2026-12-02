@@ -19,6 +19,22 @@ PySME 1.3 is the last release series that supports Python 3.10.
   no longer read back, among them astropy `Time`, `SpectralCoord` and objects of
   other custom types. Such a file is refused with a message naming the type.
 
+### Opt-in features (off by default)
+
+These change results or add calculations, so they are off by default and the
+default behaviour of this version does not change. They are meant to become the
+defaults in the next major version.
+
+| Feature | Switch |
+| --- | --- |
+| Dynamical mu-spacing for spherical atmospheres (core rays and grazing rays placed from the atmosphere's depth grid) | `sme.mu_dynamic = True`, number of rays in `sme.nmu_dyn` (default `[15, 15]`) |
+| Spherical radiative transfer on the optical-depth scale (needs SMElib 6.13.25) | `sme.atmo.geom = "SPH"` together with `sme.atmo.depth = "TAU"` |
+| Filling of NLTE grid nodes that were not computed, and LTE where they cannot be filled | `sme.nlte.fill_missing_nodes = True` |
+
+The two other NLTE changes in this release, no extrapolation of departure
+coefficients outside the grid and interpolation of log b along depth, have no
+switch.
+
 ### Changed
 
 - `sme.citation()` now lists the code papers first, newest first, followed by
