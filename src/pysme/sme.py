@@ -18,6 +18,7 @@ from .atmosphere.atmosphere import Atmosphere
 from .data_structure import *
 from .iliffe_vector import Iliffe_vector
 from .isotopes import IsotopeMixture, build_line_input
+from .isotopes.mixture import parse_ratio_parameter
 from .linelist.linelist import LineList
 from .nlte import NLTE
 
@@ -306,7 +307,9 @@ class Fitresults(Collection):
         ("gradient", None, array(None, float), this, "array of size (nfree,): final gradients of the free parameters on the cost function"),
         ("derivative", None, array(None, float), this, "array of size (npoints, nfree): final Jacobian of each point and each parameter"),
         ("residuals", None, array(None, float), this, "array of size (npoints,): final residuals of the fit"),
-        ("fit_uncertainties", None, this, this, "array: uncertainties based solely on the least_squares fit")
+        ("fit_uncertainties", None, array(None, float), this, "array: uncertainties based solely on the least_squares fit"),
+        ("formal_uncertainties", None, array(None, float), this, "array: covariance standard deviations before reduced chi-square scaling"),
+        ("ratio_flags", None, this, this, "dict: identifiability warnings by ratio parameter"),
     ]
     # fmt: on
 
@@ -315,6 +318,38 @@ class Fitresults(Collection):
         for name in self._names:
             default = [f[1] for f in self._fields if f[0] == name][0]
             setattr(self, name, default)
+
+    @property
+    def jacobian_condition(self):
+        """Two-norm condition number of the stored weighted Jacobian."""
+        if self.derivative is None:
+            return None
+        if self.derivative.shape[0] < self.derivative.shape[1]:
+            return np.inf
+        return float(np.linalg.cond(self.derivative))
+
+    def isotope_ratio(self, name, *, formal=False):
+        """Return R, its propagated fit error and abundance correlation.
+
+        With formal=True, propagate the unscaled covariance standard deviation.
+        """
+        parameter = parse_ratio_parameter(name)
+        if parameter is None:
+            raise ValueError(f"Expected a fitted logiso parameter, got {name!r}")
+        element, pivot, isotope = parameter
+        names = [p.casefold() for p in self.parameters]
+        i = names.index(f"logiso {element.lower()} {pivot}/{isotope}")
+        ratio = 10.0 ** self.values[i]
+        errors = self.formal_uncertainties if formal else self.fit_uncertainties
+        sigma = np.nan if errors is None else np.log(10.) * ratio * errors[i]
+        abund = f"abund {element.lower()}"
+        correlation = np.nan
+        if abund in names:
+            j = names.index(abund)
+            variance = self.covariance[i, i] * self.covariance[j, j]
+            if variance > 0:
+                correlation = self.covariance[i, j] / np.sqrt(variance)
+        return ratio, sigma, correlation
 
 
 @CollectionFactory
@@ -618,6 +653,11 @@ class SME_Structure(Parameters):
         assert isinstance(key, str), "Key must be of type string"
         key = key.casefold()
 
+        ratio = parse_ratio_parameter(key)
+        if ratio is not None:
+            if self.isotopes is None:
+                raise ValueError(f"{key} requires sme.isotopes")
+            return self.isotopes.get_q(*ratio)
         if key.startswith("abund "):
             element = key[5:].strip()
             element = element.capitalize()
@@ -632,7 +672,12 @@ class SME_Structure(Parameters):
         assert isinstance(key, str), "Key must be of type string"
         key = key.casefold()
 
-        if key.startswith("abund "):
+        ratio = parse_ratio_parameter(key)
+        if ratio is not None:
+            if self.isotopes is None:
+                raise ValueError(f"{key} requires sme.isotopes")
+            self.isotopes.set_q(*ratio, value)
+        elif key.startswith("abund "):
             element = key[5:].strip()
             element = element.capitalize()
             self.abund.set_pattern_abundance(element, value)

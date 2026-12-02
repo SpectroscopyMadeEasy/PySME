@@ -23,6 +23,8 @@ from .atmosphere.atmosphere import AtmosphereError
 from .atmosphere.krzfile import KrzFile
 from .atmosphere.savfile import SavFile
 from .large_file_storage import setup_lfs
+from .isotopes import IsotopeMixture, validate_ratio_lines
+from .isotopes.mixture import parse_ratio_parameter
 from .nlte import DirectAccessFile
 from .sme import MASK_VALUES
 from .sme_synth import serialized_smelib_session
@@ -170,9 +172,14 @@ class SME_Solver:
         self.derived_param = None
         self._prepare_abundance_synthesis = False
         self._smelib_state_prepared = False
+        self._prepared_mixture = None
+        self._ratio_parameters = {}
+        self._ratio_reference = None
+        self._single_family = set()
         self._latest_residual = None
         self._latest_jacobian = None
         self.restore = restore
+        self._ignore_backup_history = False
         self.f_scale = 0.2
         # For displaying the progressbars
         self.progressbar = None
@@ -182,39 +189,135 @@ class SME_Solver:
     def nparam(self):
         return len(self.parameter_names)
 
-    def restore_func(self, sme):
-        fname = self.filename.rsplit(".", 1)[0]
-        fname = f"{fname}_iter.json"
+    @property
+    def _checkpoint_filename(self):
+        return splitext(self.filename)[0] + "_iter.json"
+
+    def _ignore_checkpoint(self, exc):
+        self._ignore_backup_history = True
+        logger.warning("Ignoring backup %s: %s", self._checkpoint_filename, exc)
+
+    def _read_checkpoint(self, *, ordinary, warn):
         try:
-            with open(fname) as f:
+            with open(self._checkpoint_filename) as f:
                 data = json.load(f)
-            # The keys are string, but we want the max in int, so we need to convert back and forth
-            iteration = str(max(int(i) for i in data.keys()))
-            for fp in self.parameter_names:
-                _set_solve_parameter_value(
-                    sme,
-                    fp,
-                    data[iteration].get(fp, _get_solve_parameter_value(sme, fp)),
-                )
-            logger.warning(f"Restoring existing backup data from {fname}")
-        except:
-            pass
+            if not isinstance(data, dict) or not data:
+                raise ValueError("expected a nonempty checkpoint object")
+            iteration = None
+            # The legacy writer could append iterations to a flat map. Its
+            # ordinary flat-file pass still used the top-level parameter names.
+            iteration_keys = [key.isdecimal() for key in data]
+            if all(iteration_keys):
+                iteration = max(int(key) for key in data)
+                data = data[str(iteration)]
+            elif any(iteration_keys) and not ordinary:
+                raise ValueError("mixed parameter names and iteration keys")
+            if not isinstance(data, dict):
+                raise ValueError("expected a mapping of parameter names to values")
+            return iteration, data
+        except Exception as exc:
+            if warn:
+                self._ignore_checkpoint(exc)
+            return None
+
+    def restore_func(self, sme, *, flat_names=None, history_only=False):
+        # Ordinary fits retry the file after computing p0. Report read errors
+        # there, so a corrupt or absent file produces just one warning.
+        checkpoint = self._read_checkpoint(
+            ordinary=flat_names is not None or history_only or not self._ratio_parameters,
+            warn=flat_names is None,
+        )
+        if checkpoint is None:
+            return sme
+        iteration, entry = checkpoint
+        if history_only and iteration is None:
+            return sme
+        names = self.parameter_names
+        if flat_names is not None:
+            if iteration is not None:
+                return sme
+            # The original flat-file pass used the caller's exact spelling and
+            # stopped at the first absent key, before computing bounds.
+            names = []
+            for name in flat_names:
+                if name not in entry:
+                    break
+                names.append(name)
+        if flat_names is not None or (iteration is not None and not self._ratio_parameters):
+            entry = {name: entry[name] for name in (*names, "isotopes") if name in entry}
+        try:
+            self._restore_checkpoint_entry(sme, entry, names)
+        except Exception as exc:
+            self._ignore_checkpoint(exc)
+        else:
+            self._ignore_backup_history = False
+            if self._ratio_parameters and iteration is not None:
+                self.iteration = iteration
+            logger.warning("Restoring existing backup data from %s", self._checkpoint_filename)
         return sme
 
-    def backup(self, sme):
-        fname = self.filename.rsplit(".", 1)[0]
-        fname = f"{fname}_iter.json"
+    def _restore_checkpoint_entry(self, sme, entry, names):
+        entry = {key.casefold(): value for key, value in entry.items()}
+        values = {p: entry[p.casefold()] for p in names if p.casefold() in entry}
+        if not values and "isotopes" not in entry:
+            raise ValueError("no matching fit parameters")
+        for p, value in values.items():
+            if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value):
+                raise ValueError(f"invalid checkpoint value for {p}")
+
+        # Validate mixture compatibility off the live structure. A serialized
+        # mixture is authoritative, including its pivot and unfitted fractions.
+        mixture = sme.isotopes
+        if "isotopes" in entry:
+            mixture = IsotopeMixture.from_dict(entry["isotopes"])
+        ratios = {p: ratio for p in names if (ratio := parse_ratio_parameter(p))}
+        if ratios and ("isotopes" in entry or any(p in values for p in ratios)):
+            trial = mixture.copy()
+            for p, ratio in ratios.items():
+                if p not in values and "isotopes" not in entry:
+                    continue
+                q = trial.get_q(*ratio)
+                value = values.pop(p, q)
+                if "isotopes" in entry and not np.isclose(q, value, rtol=0., atol=1e-12):
+                    raise ValueError(f"checkpoint mixture disagrees with {p}")
+                trial.set_q(*ratio, value)
+            if "isotopes" not in entry:
+                mixture = trial
+
+        # Restore matching scalars on their solver scale. Roll back earlier
+        # setters if a later value is incompatible with the current structure.
+        previous = {}
         try:
-            with open(fname) as f:
-                data = json.load(f)
-        except:
-            data = {}
-        data[self.iteration] = {
+            for p, value in values.items():
+                previous[p] = _get_solve_parameter_value(sme, p)
+                _set_solve_parameter_value(sme, p, value)
+        except Exception:
+            for p in reversed(previous):
+                _set_solve_parameter_value(sme, p, previous[p])
+            raise
+        sme.isotopes = mixture
+
+    def backup(self, sme):
+        fname = self._checkpoint_filename
+        data = {}
+        if not self._ignore_backup_history:
+            try:
+                with open(fname) as f:
+                    history = json.load(f)
+                if isinstance(history, dict) and all(k.isdecimal() for k in history):
+                    data = history
+            except Exception:
+                pass
+        entry = {
             fp: _get_solve_parameter_value(sme, fp) for fp in self.parameter_names
         }
+        if sme.isotopes is not None:
+            entry["isotopes"] = sme.isotopes.to_dict()
+        data[str(self.iteration)] = entry
         try:
             with open(fname, "w") as f:
                 json.dump(data, f)
+            self._ignore_backup_history = False
         except:
             pass
 
@@ -227,6 +330,7 @@ class SME_Solver:
         mask,
         segments="all",
         isJacobian=False,
+        final=False,
         linelist_mode="all",
         smelib_lineinfo_mode=0,
         line_precompute_database=None,
@@ -272,10 +376,15 @@ class SME_Solver:
         """
         update = not isJacobian
         save = not isJacobian and self.filename is not None
-        reuse_wavelength_grid = isJacobian
+        reuse_wavelength_grid = isJacobian and not self._ratio_parameters
         radial_velocity_mode = "robust" if not isJacobian else "fast"
 
         # change parameters
+        if self._ratio_reference is not None:
+            # Reconstruct each trial from the same fixed fractions. In a
+            # multi-isotope element the unfitted ratios must have no history
+            # of how many times another column was perturbed.
+            sme.isotopes = self._ratio_reference.copy()
         for name, value in zip(self.parameter_names, param):
             if self.derived_param is not None:
                 if name in self.derived_param.keys():
@@ -307,8 +416,13 @@ class SME_Solver:
             "jacobian" if isJacobian else "residual",
             ", ".join(synth_values),
         )
+        mixture = None
+        if self._prepare_abundance_synthesis and sme.isotopes is not None:
+            mixture = sme.isotopes.to_dict()
         reuse_prepared_state = (
-            self._prepare_abundance_synthesis and self._smelib_state_prepared
+            self._prepare_abundance_synthesis
+            and self._smelib_state_prepared
+            and mixture == self._prepared_mixture
         )
 
         # Run spectral synthesis. For an abundance-only fit, the first call
@@ -345,6 +459,7 @@ class SME_Solver:
         else:
             if self._prepare_abundance_synthesis:
                 self._smelib_state_prepared = True
+                self._prepared_mixture = mixture
 
         segments = Synthesizer.check_segments(sme, segments)
 
@@ -365,7 +480,7 @@ class SME_Solver:
         # Update progress bars
         if isJacobian:
             self.progressbar_jacobian.update(1)
-        else:
+        elif not final:
             self.progressbar.total += 1
             self.progressbar.update(1)
 
@@ -375,7 +490,8 @@ class SME_Solver:
             # print(self.f_scale.value)
             # Save result for jacobian
             self._latest_residual = resid
-            self.iteration += 1
+            if not final:
+                self.iteration += 1
         logger.debug("%s", {n: f"{v:.3f}" for n, v in zip(self.parameter_names, param)})
 
         # Also save intermediary results, because we can
@@ -557,6 +673,8 @@ class SME_Solver:
                     result[i] = [value - 0.005, value + 0.005]
                 else:
                     result[i] = [-np.inf, np.inf]
+            elif parse_ratio_parameter(name):
+                result[i] = [0., 3.]
             else:
                 result[i] = bounds[name]
 
@@ -607,7 +725,7 @@ class SME_Solver:
         for param in parameter_names:
             if param in steps.keys():
                 step_sizes += [steps[param]]
-            elif param.startswith("Abund"):
+            elif _is_abund_parameter(param) or parse_ratio_parameter(param):
                 step_sizes += [0.01]
             elif _is_wavelength_parameter(param):
                 # in A; the step has to be small compared with the line width
@@ -695,7 +813,7 @@ class SME_Solver:
 
         return freep_unc
 
-    def update_fitresults(self, sme, result, segments):
+    def update_fitresults(self, sme, result, segments, bounds=None, step_sizes=None):
         # Update SME structure
         sme.fitresults.clear()
 
@@ -705,8 +823,13 @@ class SME_Solver:
 
         # Determine the covariance
         # hessian == fisher information matrix
-        fisher = result.jac.T.dot(result.jac)
-        covar = np.linalg.pinv(fisher)
+        if self._ratio_parameters:
+            # Avoid squaring the condition number before computing covariance.
+            inverse = np.linalg.pinv(result.jac)
+            covar = inverse @ inverse.T
+        else:
+            fisher = result.jac.T.dot(result.jac)
+            covar = np.linalg.pinv(fisher)
         sig = np.sqrt(covar.diagonal())
 
         # Update fitresults
@@ -721,10 +844,8 @@ class SME_Solver:
         )
         sme.fitresults.iterations = self.iteration
 
-        sme.fitresults.fit_uncertainties = [np.nan for _ in self.parameter_names]
-        for i in range(len(self.parameter_names)):
-            # Errors based on covariance matrix
-            sme.fitresults.fit_uncertainties[i] = sig[i] * np.sqrt(sme.fitresults.chisq)
+        sme.fitresults.formal_uncertainties = sig
+        sme.fitresults.fit_uncertainties = sig * np.sqrt(sme.fitresults.chisq)
 
         try:
             sme.fitresults.uncertainties = self.estimate_uncertainties(
@@ -737,14 +858,76 @@ class SME_Solver:
                 "distribution, using fit uncertainties instead"
             )
             sme.fitresults.uncertainties = sme.fitresults.fit_uncertainties
-        # sme.fitresults.uncertainties = sme.fitresults.fit_uncertainties
-
+        if self._ratio_parameters:
+            self._flag_ratio_uncertainties(sme.fitresults, result, bounds, step_sizes)
         return sme
+
+    def _flag_ratio_uncertainties(self, fit, result, bounds, step_sizes):
+        """Suppress unidentifiable errors and summarize ratios using formal errors."""
+        condition = fit.jacobian_condition
+        singular = not np.isfinite(condition) or condition >= 1 / np.sqrt(np.finfo(float).eps)
+        logger.info("Weighted Jacobian condition number %.6g", condition)
+        invalid = result.active_mask != 0
+        if singular:
+            invalid[:] = True
+        fit.ratio_flags = {}
+        lo, hi = bounds
+        distance = np.minimum(result.x - lo, hi - result.x)
+        near_bound = distance <= np.abs(step_sizes)
+        for name, (element, _, _) in self._ratio_parameters.items():
+            i = self.parameter_names.index(name)
+            flags = []
+            if singular:
+                flags.append("near-singular Jacobian")
+            if name in self._single_family:
+                flags.append("single isotope family")
+            if result.active_mask[i]:
+                flags.append("at bound")
+            elif near_bound[i]:
+                flags.append("within one difference step of bound")
+            for j, other in enumerate(self.parameter_names):
+                if other.casefold() == f"abund {element.lower()}":
+                    if result.active_mask[j]:
+                        flags.append(f"abund {element} at bound")
+                    if name in self._single_family:
+                        invalid[j] = True
+            fit.ratio_flags[name] = flags
+            if flags:
+                invalid[i] = True
+
+        for errors in (fit.formal_uncertainties, fit.fit_uncertainties, fit.uncertainties):
+            errors[invalid] = np.nan
+        for name, flags in fit.ratio_flags.items():
+            i = self.parameter_names.index(name)
+            r, sigma_r, corr = fit.isotope_ratio(name, formal=True)
+            log = logger.warning if flags else logger.info
+            log("%s: q=%.6g +/- %.4g dex, R=%.6g +/- %.4g (formal errors), corr(abund,q)=%.5g%s",
+                name, result.x[i], fit.formal_uncertainties[i], r, sigma_r, corr,
+                ", " + ", ".join(flags) if flags else "")
 
     def sanitize_parameter_names(self, sme, param_names):
         # Sanitize parameter names
         param_names = [p.casefold() for p in param_names]
         param_names = [p.capitalize() if p[:5] == "abund" else p for p in param_names]
+
+        ratios = {}
+        trial = None
+        for j, name in enumerate(param_names):
+            ratio = parse_ratio_parameter(name)
+            if ratio is None:
+                continue
+            element, pivot, isotope = ratio
+            canonical = f"logiso {element} {pivot}/{isotope}"
+            if canonical in ratios:
+                raise ValueError(f"Duplicate ratio parameter {canonical}")
+            if sme.isotopes is None:
+                raise ValueError(f"{canonical} requires sme.isotopes")
+            if trial is None:
+                trial = sme.isotopes.copy()
+            trial.set_q(*ratio, trial.get_q(*ratio))
+            ratios[canonical] = ratio
+            param_names[j] = canonical
+        self._ratio_parameters = ratios
 
         param_names = [p if p != "grav" else "logg" for p in param_names]
         param_names = [p if p != "feh" else "monh" for p in param_names]
@@ -772,6 +955,40 @@ class SME_Solver:
                     sme.cscale_flag,
                 )
         return param_names
+
+    def _validate_ratio_windows(self, sme, segments):
+        self._single_family = set()
+        if not self._ratio_parameters:
+            return
+        if sme.linelist is None or not len(sme.linelist):
+            raise ValueError("No labelled lines in fit windows for " + ", ".join(self._ratio_parameters))
+        wl = sme.linelist.wlcent
+        inside = np.zeros(len(wl), dtype=bool)
+        for segment in segments:
+            wave = np.asarray(sme.wave[segment])
+            lo, hi = sme.wran[segment]
+            selected = (lo <= wl) & (wl <= hi)
+            if sme.mask is not None and wave.size:
+                # Assign line centres to the nearest observed pixel, including
+                # disconnected LINE intervals inside a single fitted segment.
+                pixels = np.searchsorted((wave[1:] + wave[:-1]) / 2, wl[selected])
+                selected[selected] = sme.mask_line[segment][pixels]
+            inside |= selected
+        lines = sme.linelist[inside]
+        families = {}
+        for name, (element, pivot, isotope) in self._ratio_parameters.items():
+            if element not in families:
+                families[element] = validate_ratio_lines(lines, element)
+            seen = families[element]
+            if seen.isdisjoint((pivot, isotope)):
+                raise ValueError(f"No labelled {pivot}{element} or {isotope}{element} lines in fit windows for {name}")
+            if len(seen) == 1 and any(p.casefold() == f"abund {element.lower()}" for p in self.parameter_names):
+                logger.warning("Only one isotope family of %s in fit windows: %s and abund %s may be degenerate",
+                               element, name, element)
+                # An unlabelled atomic line can independently constrain total abundance.
+                if not any(row.species.split()[0] == element and not getattr(row, "isotope_label", "")
+                           for row in lines):
+                    self._single_family.add(name)
 
     def _can_prepare_abundance_synthesis(
         self, sme, *, linelist_mode, cdr_create
@@ -890,17 +1107,9 @@ class SME_Solver:
         )
         cdr_database = None
 
-        if self.restore and self.filename is not None:
-            fname = self.filename.rsplit(".", 1)[0]
-            fname = f"{fname}_iter.json"
-            try:
-                with open(fname) as f:
-                    data = json.load(f)
-                for fp in param_names:
-                    sme[fp] = data[fp]
-                logger.warning(f"Restoring existing backup data from {fname}")
-            except:
-                pass
+        restore = self.restore and self.filename is not None
+        if restore and param_names is not None and not any(parse_ratio_parameter(p) for p in param_names):
+            self.restore_func(sme, flat_names=param_names)
 
         if "uncs" not in sme:
             sme.uncs = [np.ones(len(w), dtype=float) for w in sme.wave]
@@ -925,6 +1134,9 @@ class SME_Solver:
             )
             param_names = ("teff", "logg", "monh")
         self.parameter_names = self.sanitize_parameter_names(sme, param_names)
+        if restore and self._ratio_parameters:
+            self.restore_func(sme)
+        self._ratio_reference = sme.isotopes.copy() if self._ratio_parameters else None
 
         self.update_linelist = False
         for name in self.parameter_names:
@@ -967,13 +1179,16 @@ class SME_Solver:
                 "Initial values are incompatible with the bounds, clipping initial values"
             )
             p0 = np.clip(p0, bounds[0], bounds[1])
-        # Restore backup
-        if self.restore:
-            sme = self.restore_func(sme)
+
+        # Ordinary fits historically restore iteration-keyed values on the
+        # structure here, leaving the optimizer's clipped p0 and counter alone.
+        if restore and not self._ratio_parameters:
+            self.restore_func(sme, history_only=True)
 
         # Get constant data from sme structure
         for seg in segments:
             sme.mask[seg, sme.uncs[seg] == 0] = MASK_VALUES.BAD
+        self._validate_ratio_windows(sme, segments)
         mask = sme.mask_line[segments]
         spec = sme.spec[segments][mask]
         uncs = sme.uncs[segments][mask]
@@ -1057,9 +1272,17 @@ class SME_Solver:
 
             self.progressbar.close()
             self.progressbar_jacobian.close()
-            for i, name in enumerate(self.parameter_names):
-                _set_solve_parameter_value(sme, name, res.x[i])
-            sme = self.update_fitresults(sme, res, segments)
+            if self._ratio_parameters:
+                # The last residual may be a rejected trial, and the native state
+                # is typically still at the last Jacobian perturbation.
+                self._residuals(res.x, sme, spec, uncs, mask, segments=segments, final=True,
+                                linelist_mode=linelist_mode, smelib_lineinfo_mode=smelib_lineinfo_mode,
+                                line_precompute_database=line_precompute_database, cdr_create=cdr_create,
+                                keep_line_opacity=keep_line_opacity, vbroad_expend_ratio=vbroad_expend_ratio)
+            else:
+                for name, value in zip(self.parameter_names, res.x):
+                    _set_solve_parameter_value(sme, name, value)
+            sme = self.update_fitresults(sme, res, segments, bounds, step_sizes)
             logger.debug("Reduced chi square: %.3f", sme.fitresults.chisq)
             try:
                 for name, value, unc in zip(
@@ -1143,7 +1366,7 @@ def solve(
     use_eos_history = any(
         str(name).strip().lower().startswith("abund")
         for name in requested_parameters
-    )
+    ) and not any(parse_ratio_parameter(name) for name in requested_parameters)
     if warm_control is not None and use_eos_history:
         warm_control(True)
     try:

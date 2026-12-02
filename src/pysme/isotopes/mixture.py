@@ -1,8 +1,20 @@
 """Number fractions within each element, independent of total elemental abundance."""
 import math
+import re
 from numbers import Integral, Real
 
 from .data import DATA_VERSION, load_data
+
+
+def parse_ratio_parameter(name):
+    """Return (element, pivot, isotope) for a logiso parameter, or None."""
+    words = str(name).lower().split()
+    if not words or words[0] != "logiso":
+        return None
+    if len(words) != 3 or not re.fullmatch(r"[1-9]\d*/[1-9]\d*", words[2]):
+        raise ValueError(f"Invalid ratio parameter {name!r}, expected 'logiso El p/i'")
+    p, i = map(int, words[2].split("/"))
+    return words[1].capitalize(), p, i
 
 
 def _number(x):
@@ -115,7 +127,12 @@ class IsotopeMixture:
             values = info["fractions"]
             if any(not isinstance(i, str) or not i.isdecimal() or str(int(i)) != i for i in values):
                 raise ValueError("Invalid serialized mass number")
-            mix.set_fractions(el, {int(i): v for i, v in values.items()})
+            fractions = {int(i): v for i, v in values.items()}
+            mix.set_fractions(el, fractions)
+            # Restoring already-normalized model output must preserve the
+            # exact native table, even when its rounded entries sum one ulp low.
+            if abs(math.fsum(fractions.values()) - 1.) <= math.ulp(1.):
+                mix._fractions[el] = {i: float(x) for i, x in fractions.items()}
             pivot = info["pivot"]
             if pivot is not None:
                 if mix._site(mix._fractions[el], pivot) <= 0:

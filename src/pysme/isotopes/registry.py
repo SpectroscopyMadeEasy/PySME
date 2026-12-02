@@ -125,9 +125,9 @@ def _parent_conflicts(groups):
 
 
 def validate_ratio_lines(line_labels, element):
-    """Preflight a ratio fit on the supplied selection, reporting every affected row."""
+    """Validate the selected rows and return their resolved mass numbers for element."""
     errors, groups = [], {}
-    seen = False
+    masses = set()
     for label, basis, where, parent_id in _rows(line_labels):
         parent = parse_label(label.species, "")
         if element not in {el for el, _ in parent.sites}:
@@ -136,15 +136,16 @@ def validate_ratio_lines(line_labels, element):
             groups.setdefault((label.species, parent_id), {}).setdefault(label.kind, []).append(where)
         if label.kind == "unlabelled":
             continue
-        seen = True
+        masses.update(i for el, i in label.sites if el == element and i is not None)
         problems = list(filter(None, (_unsupported(label), _basis_problem(basis))))
         if problems:
             errors.append(f"{where}: {', '.join(problems)}")
     errors.extend(_parent_conflicts(groups))
     if errors:
         raise ValueError("\n".join(errors))
-    if not seen:
+    if not masses:
         raise ValueError(f"No labelled {element} lines in selection")
+    return masses
 
 
 def build_isotopologue_table(line_labels, mixture, *, anharmonic=False, allow_unsupported=False):
