@@ -387,3 +387,33 @@ def test_spherical_tau_model_input_requires_new_line_preparation():
     line, continuum = dll.GetLineOpacity(wave)[:2]
     assert np.isnan(line).all()
     assert np.isfinite(continuum).all()
+
+
+def _mode_difference(tau_atmosphere, geom, mode):
+    """Largest relative difference of the intensities between the RHOX and the TAU
+    version of the same atmosphere"""
+    base, tau_model, _ = tau_atmosphere
+    runs = {}
+    for depth, source in (("RHOX", base), ("TAU", tau_model)):
+        model = _make_spherical(source) if geom == "SPH" else source
+        dll = SME_DLL()
+        _setup(dll, model, geom=geom, depth=depth)
+        dll.SetContinuumScatteringSourceMode(mode)
+        dll.Opacity()
+        _, _, intensity, continuum = dll.Transf([1.0, 0.5, 0.2], accrt=0.05, accwi=0.05)
+        runs[depth] = (np.asarray(intensity).ravel(), np.asarray(continuum).ravel())
+    size = min(runs["RHOX"][0].size, runs["TAU"][0].size)
+    return max(
+        np.max(np.abs(runs["RHOX"][i][:size] / runs["TAU"][i][:size] - 1)) for i in (0, 1)
+    )
+
+
+@pytest.mark.parametrize("geom", ["PP", "SPH"])
+def test_line_inclusive_scattering_source_uses_the_reference_opacity(tau_atmosphere, geom):
+    # mode 2 divided the opacities by the reference opacity only for plane-parallel
+    # TAU models; in spherical TAU it left them undivided and the RHOX/TAU
+    # difference grew from 1.5e-2 to 2.4e-2 on this atmosphere
+    without = _mode_difference(tau_atmosphere, geom, 0)
+    with_scattering = _mode_difference(tau_atmosphere, geom, 2)
+
+    assert with_scattering <= 1.05 * without + 1e-9
