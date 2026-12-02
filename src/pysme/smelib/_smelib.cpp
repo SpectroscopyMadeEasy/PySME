@@ -878,11 +878,11 @@ static PyObject *smelib_UpdateLineList(PyObject *self, PyObject *args)
     const int n = 4;
     const char *result = NULL;
     void *args_c[n];
-    short nlines;
+    int nlines;
     int nchar;
     double *linelist = NULL;
     IDL_STRING *species = NULL;
-    short *index = NULL;
+    int *index = NULL;
     PyObject *linelist_obj = NULL, *species_obj = NULL, *index_obj = NULL;
     PyArrayObject *linelist_array = NULL, *species_array = NULL, *index_array = NULL;
     char *species_data = NULL;
@@ -893,7 +893,7 @@ static PyObject *smelib_UpdateLineList(PyObject *self, PyObject *args)
     // Convert to Numpy arrays
     species_array = (PyArrayObject *)PyArray_FROM_OTF(species_obj, NPY_STRING, NPY_ARRAY_IN_ARRAY);
     linelist_array = (PyArrayObject *)PyArray_FROM_OTF(linelist_obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
-    index_array = (PyArrayObject *)PyArray_FROM_OTF(index_obj, NPY_SHORT, NPY_ARRAY_IN_ARRAY);
+    index_array = (PyArrayObject *)PyArray_FROM_OTF(index_obj, NPY_INT, NPY_ARRAY_IN_ARRAY);
 
     if (species_array == NULL || linelist_array == NULL || index_array == NULL)
     {
@@ -941,7 +941,7 @@ static PyObject *smelib_UpdateLineList(PyObject *self, PyObject *args)
     // Get the pointers to pass to SMELIB
     linelist = (double *)PyArray_DATA(linelist_array);
     species_data = (char *)PyArray_DATA(species_array);
-    index = (short *)PyArray_DATA(index_array);
+    index = (int *)PyArray_DATA(index_array);
     species = (IDL_STRING *)malloc(nlines * sizeof(IDL_STRING));
 
     for (int i = 0; i < nlines; i++)
@@ -955,7 +955,7 @@ static PyObject *smelib_UpdateLineList(PyObject *self, PyObject *args)
     args_c[1] = species;
     args_c[2] = linelist;
     args_c[3] = index;
-    result = UpdateLineList(n, args_c);
+    result = UpdateLineList32(n, args_c);
 
     free(species);
     Py_XDECREF(species_array);

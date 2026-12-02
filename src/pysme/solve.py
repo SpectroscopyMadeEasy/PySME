@@ -70,6 +70,12 @@ def _is_abund_parameter(name):
     return str(name).strip().casefold().startswith("abund")
 
 
+def _is_wavelength_parameter(name):
+    """True for the wavelength of a line, 'linelist n wlcent'."""
+    words = str(name).casefold().split()
+    return len(words) == 3 and words[0] == "linelist" and words[2] == "wlcent"
+
+
 def _get_abund_element(name):
     parts = str(name).strip().split()
     if len(parts) < 2 or parts[0].casefold() != "abund":
@@ -605,6 +611,9 @@ class SME_Solver:
                 step_sizes += [steps[param]]
             elif param.startswith("Abund"):
                 step_sizes += [0.01]
+            elif _is_wavelength_parameter(param):
+                # in A; the step has to be small compared with the line width
+                step_sizes += [0.001]
             elif param.startswith("linelist"):
                 if "excit" in param:
                     step_sizes += [0.001]
@@ -999,6 +1008,12 @@ class SME_Solver:
         # dll.SetLibraryPath()
         # _ = dll.InputLineList(sme.linelist)
 
+        # least_squares stops when a step is below xtol times the size of the
+        # parameters. For a wavelength of 5500 A the default 1e-6 is 5.5 mA.
+        xtol = sme.accxt
+        if any(_is_wavelength_parameter(name) for name in self.parameter_names):
+            xtol = min(xtol, 1e-8)
+
         # Do the heavy lifting
         if self.nparam > 0:
             self.progressbar = tqdm(
@@ -1019,7 +1034,7 @@ class SME_Solver:
                     x_scale=sme.leastsquares_xscale,
                     # These control the tolerance, for early termination
                     # since each iteration is quite expensive
-                    xtol=sme.accxt,
+                    xtol=xtol,
                     ftol=sme.accft,
                     gtol=sme.accgt,
                     verbose=2,

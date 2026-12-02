@@ -647,14 +647,16 @@ class SME_DLL:
         index : array(int) of size (nlines,)
             indices of the lines to update relative to the overall linelist
         """
-        index = np.asarray(index, dtype=np.int16)
+        index = np.asarray(index, dtype=np.intp)
         species = species[index].astype("S8")
         atomic = atomic[index].T
 
+        # SMElib takes 32-bit indices. Selecting the lines above has already
+        # refused any index beyond the arrays, so the cast cannot wrap.
         _smelib.UpdateLineList(
             species,
             atomic,
-            index,
+            index.astype(np.intc),
         )
 
     def InputModel(self, teff, grav, vturb, atmo):
