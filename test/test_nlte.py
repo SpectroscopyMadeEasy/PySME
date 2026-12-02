@@ -11,7 +11,7 @@ import pytest
 
 from pysme.abund import Abund
 from pysme.linelist.vald import ValdFile
-from pysme.nlte import DirectAccessFile, Grid, NLTE, nlte
+from pysme.nlte import DirectAccessFile, Grid, NLTE, NLTEGridCoverageError, nlte
 from pysme.sme import SME_Structure as SME_Struct
 from pysme.sme_synth import SME_DLL
 from pysme.synthesize import Synthesizer, synthesize_spectrum
@@ -327,6 +327,9 @@ class _FakeRuntimeGrid:
         )
         self._bmat = bmat
 
+    def set_fill_missing_nodes(self, value):
+        self.fill_missing_nodes = value
+
     def get(self, abund, teff, logg, monh, atmo):
         return self._bmat
 
@@ -433,7 +436,6 @@ def _make_grid_for_matching_cache(selection="energy"):
     grid.lineindices = None
     grid.iused = None
     grid._active_match_key = None
-    grid.first_warning = True
     return grid
 
 
@@ -540,7 +542,6 @@ def _make_grid_for_edge_test(subgrid_teff=3):
     teff, b = _EDGE_TEFF, _EDGE_B
     grid = Grid.__new__(Grid)
     grid.elem = "Fe"
-    grid.first_warning = True
     grid.depth_name = "rhox"
     grid.iused = np.arange(nlevel)
     grid.subgrid_size = [1, subgrid_teff, 1, 1]
@@ -565,17 +566,26 @@ def _edge_coefficients(teff, subgrid_teff=3):
     return grid, np.asarray(subgrid)
 
 
+def _edge_get(teff, logg=4.0, rabund=0.0, monh=0.0, grid=None):
+    """Go through Grid.get, which is what a synthesis calls."""
+    if grid is None:
+        grid = _make_grid_for_edge_test()
+        grid.limits, grid.bgrid = {}, None
+        grid.scaled_rel_abund = lambda abund: abund
+    return grid, np.asarray(grid.get(rabund, teff, logg, monh, {"rhox": _EDGE_DEPTH}))
+
+
 @pytest.mark.parametrize(
     "teff, expected",
     [
-        (3850.0, 1.1),  # uniform interior interval, unchanged by the fix
+        (3800.0, 1.0),  # the lowest node itself
+        (3850.0, 1.1),  # uniform interior interval
         (4010.0, 1.3 + 0.7 * 10 / 250),  # non-uniform interval: bracket is 4000/4250
-        (3700.0, 0.8),  # below the lowest node: extrapolate from 3800/3900
-        (4400.0, 2.0 + 0.7 * 150 / 250),  # above the highest node: extrapolate from 4000/4250
+        (4250.0, 2.0),  # the highest node itself
     ],
 )
-def test_nlte_grid_interpolation_near_edges(teff, expected):
-    grid, subgrid = _edge_coefficients(teff)
+def test_nlte_grid_interpolation_inside_grid(teff, expected):
+    _, subgrid = _edge_get(teff)
 
     assert subgrid.shape == (_EDGE_DEPTH.size, 2)
     np.testing.assert_allclose(subgrid[:, 0], expected, rtol=1e-12)
@@ -591,11 +601,353 @@ def test_nlte_grid_cache_includes_bracketing_nodes():
     assert 4250.0 in grid._points[1]
 
 
-def test_nlte_grid_warns_only_outside_grid(caplog):
-    with caplog.at_level("WARNING"):
-        _edge_coefficients(4010.0)
-    assert "Extrapolate on Fe NLTE grid" not in caplog.text
+@pytest.mark.parametrize(
+    "kwargs, axis",
+    [
+        ({"teff": 3700.0}, "Teff"),  # below the lowest node
+        ({"teff": 4400.0}, "Teff"),  # above the highest node
+        ({"teff": 4010.0, "logg": 4.5}, "logg"),  # axis with a single node
+        ({"teff": 4010.0, "monh": -1.0}, "[M/H]"),
+        ({"teff": 4010.0, "rabund": 0.3}, "[X/Fe]"),
+        ({"teff": np.nan}, "Teff"),
+    ],
+)
+def test_nlte_grid_does_not_extrapolate_in_parameters(kwargs, axis):
+    with pytest.raises(NLTEGridCoverageError) as error:
+        _edge_get(**kwargs)
+
+    assert axis in str(error.value)
+
+
+def test_nlte_grid_coverage_is_not_taken_from_the_cache():
+    # A cached subgrid must not hide that a later request is outside the grid
+    grid, _ = _edge_get(4010.0)
+    with pytest.raises(NLTEGridCoverageError):
+        _edge_get(4300.0, grid=grid)
+    _, subgrid = _edge_get(3850.0, grid=grid)
+    np.testing.assert_allclose(subgrid[:, 0], 1.1, rtol=1e-12)
+
+
+def test_nlte_grid_edges_allow_single_precision_rounding():
+    # Grid axes are stored as float32; 4.2 is then 4.19999980926...
+    grid = _make_grid_for_edge_test()
+    grid.limits, grid.bgrid = {}, None
+    grid.scaled_rel_abund = lambda abund: abund
+    grid._grav = np.array([4.2], dtype=np.float32)
+
+    _, subgrid = _edge_get(4250.0 + 1e-4, logg=4.2, rabund=1e-7, grid=grid)
+
+    np.testing.assert_allclose(subgrid[:, 0], 2.0, rtol=1e-12)
+
+
+def _steep_depth_grid():
+    """Departure coefficients falling by many orders of magnitude with depth,
+    as for high levels at the top of cool giant models."""
+    grid = _make_grid_for_edge_test()
+    grid.limits, grid.bgrid = {}, None
+    grid.scaled_rel_abund = lambda abund: abund
+    profile = np.array([1e12, 4e10, 1e7, 3e3, 1.2, 1.0])
+    grid.directory = {name: np.tile(profile, (2, 1)) for name in grid.directory}
+    return grid, profile
+
+
+def test_nlte_depth_interpolation_stays_positive_between_nodes():
+    grid, profile = _steep_depth_grid()
+    nodes = np.log10(_EDGE_DEPTH)
+    target = 10 ** (0.5 * (nodes[1:] + nodes[:-1]))
+
+    subgrid = np.asarray(grid.get(0.0, 4010.0, 4.0, 0.0, {"rhox": target}))
+
+    # linear in log10(b): the geometric mean of the two neighbouring nodes
+    np.testing.assert_allclose(
+        subgrid[:, 0], np.sqrt(profile[1:] * profile[:-1]), rtol=1e-12
+    )
+
+
+def test_nlte_depth_interpolation_holds_the_edge_values():
+    grid, profile = _steep_depth_grid()
+    target = np.array([_EDGE_DEPTH[0] / 100, _EDGE_DEPTH[-1] * 100])
+
+    subgrid = np.asarray(grid.get(0.0, 4010.0, 4.0, 0.0, {"rhox": target}))
+
+    np.testing.assert_allclose(subgrid[:, 0], profile[[0, -1]], rtol=1e-12)
+
+
+class _LeavingGrid(_FakeRuntimeGrid):
+    """Outside the grid whenever teff > 6000 K."""
+
+    def get(self, abund, teff, logg, monh, atmo):
+        if teff > 6000:
+            raise NLTEGridCoverageError(
+                "Ca NLTE grid does not cover Teff=%g." % teff, ("Teff above",)
+            )
+        return self._bmat
+
+
+def _setup_leaving_grid(monkeypatch):
+    sme = make_minimum_structure()
+    sme.nlte.set_nlte("Ca", "marcs2012p_t1.0_Ca.grd")
+    grid = _LeavingGrid(
+        iused=[True], linerefs=[[0, 1]], lineindices=[0], bmat=np.ones((4, 2))
+    )
+    monkeypatch.setattr(NLTE, "get_grid", lambda self, sme_obj, elem, lfs: grid)
+    return sme
+
+
+def test_update_coefficients_outside_grid_uses_lte_and_keeps_element(
+    monkeypatch, caplog
+):
+    sme = _setup_leaving_grid(monkeypatch)
+    dll = _FakeDLL()
+    sme.teff = 6500
 
     with caplog.at_level("WARNING"):
-        _edge_coefficients(4400.0)
-    assert "Extrapolate on Fe NLTE grid" in caplog.text
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+        sme.teff = 6600  # a fit moving further out must not repeat the warning
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+
+    assert dll.departure_calls == []
+    assert dll.reset_calls == 2
+    assert "Ca" in sme.nlte.elements
+    assert caplog.text.count("Ca is computed in LTE") == 1
+
+    sme.teff = 5000  # back inside: NLTE is applied again
+    sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+    assert [index for _, index in dll.departure_calls] == [0]
+
+    caplog.clear()
+    sme.teff = 6500  # leaving again warns again
+    with caplog.at_level("WARNING"):
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+    assert caplog.text.count("Ca is computed in LTE") == 1
+
+
+def test_update_coefficients_outside_grid_raises_in_strict_mode(monkeypatch):
+    sme = _setup_leaving_grid(monkeypatch)
+    sme.nlte.strict = True
+    sme.teff = 6500
+
+    with pytest.raises(RuntimeError, match="does not cover Teff"):
+        sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
+
+    assert "Ca" in sme.nlte.elements
+
+
+# --- nodes that were never computed ----------------------------------------------
+_HOLE_TEFF = np.array([4000.0, 4250.0, 4500.0, 4750.0, 5000.0, 5250.0])
+_HOLE_LOGG = np.array([2.0, 2.5, 3.0, 3.5])
+_HOLE_FEH = np.array([-1.0, 0.0])
+
+
+def _hole_value(teff, logg, feh):
+    """Departure coefficients of a computed node: log10 b is not linear in any
+    parameter, so that the different ways of filling a hole give different numbers"""
+    log_b = 0.30 * np.sin(teff / 400.0) + 0.20 * logg**2 / 10 + 0.15 * feh - 0.10
+    return np.array([[1.0], [2.0]]) * 10**log_b * np.linspace(0.5, 1.5, _EDGE_DEPTH.size)
+
+
+def _make_grid_with_holes(holes=(), missing=(), teff=_HOLE_TEFF, logg=_HOLE_LOGG, feh=_HOLE_FEH):
+    """holes: (feh index, logg index, teff index) stored as b = 1, missing: no record"""
+    grid = Grid.__new__(Grid)
+    grid.elem = "Fe"
+    grid.depth_name = "rhox"
+    grid.iused = np.arange(2)
+    grid.subgrid_size = [1, 3, 3, 2]
+    grid._xfe, grid._teff, grid._grav, grid._feh = np.array([0.0]), teff, logg, feh
+    grid._keys = np.empty((feh.size, logg.size, teff.size, 1), "U12")
+    grid.directory = {}
+    for f, g, t in np.ndindex(feh.size, logg.size, teff.size):
+        name = f"m{f}_{g}_{t}"
+        grid._keys[f, g, t, 0] = name
+        if (f, g, t) in missing:
+            continue
+        grid.directory[name] = (
+            np.ones((2, _EDGE_DEPTH.size))
+            if (f, g, t) in holes
+            else _hole_value(teff[t], logg[g], feh[f])
+        )
+    grid._depth = np.broadcast_to(
+        _EDGE_DEPTH, (feh.size, logg.size, teff.size, _EDGE_DEPTH.size)
+    ).copy()
+    grid.limits, grid.bgrid = {}, None
+    grid.scaled_rel_abund = lambda abund: abund
+    grid.fill_missing_nodes = True
+    return grid
+
+
+def _hole_get(grid, teff, logg, monh=0.0):
+    return np.asarray(grid.get(0.0, teff, logg, monh, {"rhox": _EDGE_DEPTH}))
+
+
+def _log_mix(lo, hi, weight):
+    return 10 ** ((1 - weight) * np.log10(lo) + weight * np.log10(hi))
+
+
+def _at_node(teff_index, logg_index=1, feh_index=1):
+    return _hole_value(_HOLE_TEFF[teff_index], _HOLE_LOGG[logg_index], _HOLE_FEH[feh_index])
+
+
+def test_nodes_that_were_computed_are_not_touched():
+    grid = _make_grid_with_holes()
+    result = _hole_get(grid, 4375.0, 2.75, -0.5)
+
+    assert not grid._outside.any()
+    assert np.all(np.isfinite(result)) and np.all(result > 0)
+
+
+@pytest.mark.parametrize("kind", ["filler", "no record"])
+def test_a_single_missing_node_is_filled_along_teff(kind):
+    node = (1, 1, 2)
+    grid = _make_grid_with_holes(**({"holes": {node}} if kind == "filler" else {"missing": {node}}))
+
+    # at the hole itself the coefficients are those between its two neighbours
+    # in Teff (the logg neighbours are equally close, so the mean of both)
+    result = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[1])
+
+    along_teff = _log_mix(_at_node(1), _at_node(3), 0.5)
+    along_logg = _log_mix(_at_node(2, 0), _at_node(2, 2), 0.5)
+    np.testing.assert_allclose(result[:, 0], np.sqrt(along_teff[0] * along_logg[0]), rtol=1e-10)
+    assert not np.allclose(along_teff, along_logg)
+
+
+def test_the_direction_with_fewer_missing_nodes_is_used():
+    # in Teff the hole has 1 missing node, in logg 2
+    grid = _make_grid_with_holes(holes={(1, 1, 2), (1, 2, 2)})
+
+    result = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[1])
+
+    expected = _log_mix(_at_node(1), _at_node(3), 0.5)
+    np.testing.assert_allclose(result[:, 0], expected[0], rtol=1e-10)
+
+
+def test_two_missing_nodes_in_a_row_are_filled_with_the_coordinate_weights():
+    grid = _make_grid_with_holes(holes={(1, 0, 2), (1, 0, 3)})
+
+    # logg has no computed node below the first row: only Teff can fill
+    first = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[0])
+    second = _hole_get(grid, _HOLE_TEFF[3], _HOLE_LOGG[0])
+
+    for result, weight in ((first, 1 / 3), (second, 2 / 3)):
+        expected = _log_mix(_at_node(1, 0), _at_node(4, 0), weight)
+        np.testing.assert_allclose(result[:, 0], expected[0], rtol=1e-10)
+
+
+def test_three_missing_nodes_in_a_row_are_not_covered():
+    grid = _make_grid_with_holes(holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)})
+
+    with pytest.raises(NLTEGridCoverageError) as error:
+        _hole_get(grid, 4375.0, 2.0)
+    assert "not computed" in error.value.key[0]
+    # the same request in a cell that does not touch the hole is fine
+    assert np.all(_hole_get(grid, 4375.0, 2.75) > 0)
+
+
+def test_a_node_with_zero_weight_does_not_matter():
+    grid = _make_grid_with_holes(holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)})
+
+    # exactly on the computed node 4000 K, logg 2.0, [M/H] 0: the hole at 4250 K has weight 0
+    result = _hole_get(grid, _HOLE_TEFF[0], _HOLE_LOGG[0])
+
+    np.testing.assert_allclose(result.T, _at_node(0, 0), rtol=1e-12)
+
+
+def test_a_hole_without_a_computed_neighbour_on_one_side_is_not_covered():
+    grid = _make_grid_with_holes(holes={(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0)})
+
+    with pytest.raises(NLTEGridCoverageError):
+        _hole_get(grid, 4100.0, 2.25)
+
+
+def test_a_cell_with_three_usable_corners_is_not_covered():
+    # the corner (4250 K, logg 2.5) is a 3-node hole in both directions
+    grid = _make_grid_with_holes(
+        holes={(1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 0, 1), (1, 2, 1), (1, 3, 1)}
+    )
+
+    with pytest.raises(NLTEGridCoverageError):
+        _hole_get(grid, 4100.0, 2.4)
+
+
+def test_mh_is_used_only_when_teff_and_logg_cannot_fill():
+    # no computed node in logg below the first row and 3 missing in Teff: [M/H] fills
+    grid = _make_grid_with_holes(
+        holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)},
+        feh=np.array([-1.0, 0.0, 1.0]),
+    )
+    # (the [M/H] neighbours are -1 and +1: both computed)
+    result = _hole_get(grid, 4500.0, 2.0, 0.0)
+
+    expected = _log_mix(
+        _hole_value(4500.0, 2.0, -1.0), _hole_value(4500.0, 2.0, 1.0), 0.5
+    )
+    np.testing.assert_allclose(result[:, 0], expected[0], rtol=1e-10)
+
+
+def test_a_filled_hole_is_inside_a_coverage_cell_next_to_it():
+    grid = _make_grid_with_holes(holes={(1, 1, 2)})
+
+    result = _hole_get(grid, 4375.0, 2.75)
+
+    assert not grid._outside.any()
+    assert np.all(np.isfinite(result)) and np.all(result > 0)
+
+
+def test_filling_missing_nodes_is_off_by_default():
+    assert Grid.fill_missing_nodes is False
+    assert NLTE().fill_missing_nodes is False
+
+
+def test_with_the_switch_off_the_fill_values_are_used_as_data():
+    grid = _make_grid_with_holes(holes={(1, 1, 2)})
+    grid.fill_missing_nodes = False
+
+    at_hole = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[1])
+
+    np.testing.assert_array_equal(at_hole, 1.0)
+    assert grid._outside is None
+
+
+def test_with_the_switch_off_wide_holes_do_not_make_a_cell_uncovered():
+    grid = _make_grid_with_holes(holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)})
+    grid.fill_missing_nodes = False
+
+    result = _hole_get(grid, 4375.0, 2.0)   # raised NLTEGridCoverageError with the switch on
+
+    assert np.all(np.isfinite(result))
+
+
+def test_switching_the_option_drops_the_cache():
+    grid = _make_grid_with_holes(holes={(1, 1, 2)})
+    grid.fill_missing_nodes = False
+    _hole_get(grid, 4375.0, 2.75)
+    assert grid.bgrid is not None
+
+    grid.set_fill_missing_nodes(False)
+    assert grid.bgrid is not None            # unchanged: the cache stays
+    grid.set_fill_missing_nodes(True)
+    assert grid.bgrid is None and grid.limits == {}
+    _hole_get(grid, 4375.0, 2.75)
+    assert grid._outside is not None
+
+
+def test_the_option_is_saved_with_the_sme_structure(tmp_path):
+    sme = SME_Struct()
+    assert sme.nlte.fill_missing_nodes is False
+    sme.nlte.fill_missing_nodes = True
+    path = str(tmp_path / "option.sme")
+    sme.save(path)
+
+    assert SME_Struct.load(path).nlte.fill_missing_nodes is True
+
+
+def test_update_coefficients_passes_the_option_to_the_grid(monkeypatch):
+    sme = _setup_leaving_grid(monkeypatch)
+    grid = sme.nlte.get_grid(sme, "Ca", None)
+    sme.teff = 5000
+
+    sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
+    assert grid.fill_missing_nodes is False
+
+    sme.nlte.fill_missing_nodes = True
+    sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
+    assert grid.fill_missing_nodes is True

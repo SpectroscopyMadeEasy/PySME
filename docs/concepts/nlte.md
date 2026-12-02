@@ -41,9 +41,51 @@ The grid has 6 dimensions.
     The NLTE departure coefficients describing how much
     it varies from the LTE calculation
 
-We then perform linear interpolation to the stellar parameters
-we want to model. And we then perform a cubic spline fit to the depth scale
-of the model atmosphere we specified (See [](atmosphere)).
+For each grid model, we first interpolate the logarithm of the departure
+coefficients linearly to the depth scale of the model atmosphere (see
+[](atmosphere)). Departure coefficients can change by many orders of magnitude
+between depth points; interpolating the logarithm keeps them positive. Outside
+the depth range of the grid model, the value at its edge is used.
+
+We then perform linear interpolation to the stellar parameters and the
+abundance we want to model.
+
+Departure coefficients are never extrapolated in these parameters. If `teff`,
+`logg`, `monh` or the relative abundance is outside the grid, the element is
+computed in LTE (see [](#fallback-behaviour-and-strict-mode)).
+
+### Nodes that were not computed
+
+The NLTE grids contain nodes where no model was computed (the MARCS atmosphere
+does not exist there, for example hot stars of low gravity). Most grids store
+`b = 1` at every level and depth for them; some have no record at all. These
+values are fill values, not data. By default PySME still interpolates with them,
+as earlier versions did, which pulls the coefficients towards LTE without a
+message. Set
+
+```python
+sme.nlte.fill_missing_nodes = True
+```
+
+to treat them as described below. The option is off by default so that results
+do not change; it is meant to become the default in the next major version.
+
+- A missing node with at most 2 missing nodes in a row along `teff` or `logg`
+  (along `monh` only if neither works) is filled by interpolating the logarithm
+  of the coefficients between the nearest computed nodes on both sides. If
+  `teff` and `logg` both work, the direction with fewer missing nodes is used,
+  and the mean of the two if they are equal.
+- A cell of the grid with a missing node that cannot be filled (3 or more
+  missing in a row, or no computed node on one side) is not covered: the
+  element is computed in LTE, as outside the grid
+  (see [](#fallback-behaviour-and-strict-mode)). Nodes that carry no weight at
+  the requested point do not count.
+
+Here "computed" means that the node holds coefficients other than all ones.
+The filling is applied while a part of the grid is read into memory and does
+not change the grid file. The positions of the missing nodes are the same for
+all elements on the nodes they share; for the rule and the nodes affected see
+the coverage page of the grids.
 
 We then use the linelist to find only the relevant transitions in the grid,
 and pass the departure coefficients for each line to the C library.
@@ -125,6 +167,16 @@ This LTE fallback currently happens in cases such as:
 
 - the line list is short-format VALD data and therefore lacks the level metadata required for NLTE matching
 - an element was requested for NLTE, but no usable NLTE lines were matched for that element in the current line list
+- the effective temperature, gravity, metallicity or relative abundance is outside the NLTE grid of an element
+- the requested point lies in a cell of the grid that depends on a node that was not computed and could not be filled (see [](#nodes-that-were-not-computed))
+
+In the last case only the current synthesis uses LTE. The element stays in
+`sme.nlte`, and NLTE is applied again once the grid covers the parameters. The
+warning is repeated only after the parameters have been back inside the grid or
+have left it in a different direction. The lines of that element are not marked
+in `sme.nlte.flags`. A fit whose parameters cross a grid edge switches between
+NLTE and LTE there, so the synthetic spectrum can change abruptly; check the
+warnings of such fits.
 
 If you want these situations to stop the run instead of silently proceeding in LTE, enable strict mode:
 
