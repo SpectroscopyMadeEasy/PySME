@@ -181,37 +181,41 @@ switch.
   axes the bracketing node could be missing from the cache, so values inside
   the grid were extrapolated. Results at interior points with both bracketing
   nodes cached are unchanged by this fix. Added regression tests.
-- NLTE departure coefficients are no longer extrapolated in `teff`, `logg`,
-  `monh` or the relative abundance. Outside the grid of an element, that element
-  is computed in LTE with a warning, and `sme.nlte.strict = True` raises an
-  error instead. It stays in `sme.nlte`, so NLTE returns when the grid covers
-  the parameters again. 1.2 held the value of the highest node above the grid,
-  and 1.3.0rc1 to rc4 extrapolated linearly; either could use coefficients the
-  grid does not provide, and the extrapolation could make them negative.
-- Along depth, the logarithm of the departure coefficients is now interpolated
-  linearly, and the edge value is used outside the depth range of a grid model.
-  The earlier cubic spline through the coefficients themselves could return
-  negative values, also inside the grid (seen for Fe in cool giants). NLTE
-  spectra change slightly.
-- NLTE grids store `b = 1` at every level and depth, or no record at all, for
-  nodes where no model was computed (29 to 40 % of the nodes). PySME 1.2 and
-  1.3.0rc1 to rc4 interpolate with these values as if they were data, which
-  pulls the coefficients towards LTE in proportion to the interpolation weight,
-  without a message, while the lines stay flagged as NLTE. New option
-  `sme.nlte.fill_missing_nodes`, off by default so that results do not change;
-  it is meant to become the default in the next major version. With
-  `sme.nlte.fill_missing_nodes = True` these nodes are detected (a node whose
-  coefficients are all exactly 1 counts as not computed). A missing node with at
-  most 2 missing in a row along `teff` or `logg` (`monh` only if neither works)
-  is filled from the computed nodes on both sides, by linear interpolation of
-  log b; if both directions work, the one with fewer missing nodes is used, and
-  the mean of the two if equal. A cell that depends on a node that cannot be
-  filled (3 or more missing in a row, or no computed neighbour on one side) is
-  treated as outside the grid: LTE with a warning, or an error with
-  `sme.nlte.strict = True`. With the option on, results change for stars whose
-  interpolation cell contains such a node (for the Ca example at [M/H] = 0,
-  log g 3.5, 7000 K the coefficients differ by up to 1 dex from the values with
-  the option off). Added tests.
+- New option `sme.nlte.safe_interpolation`, off by default so that results do not
+  change (the interpolation is then as in 1.3.0rc4); it is meant to become the
+  default in the next major version. With `sme.nlte.safe_interpolation = True`:
+    - Departure coefficients are not extrapolated in `teff`, `logg`, `monh` or
+      the relative abundance. Outside the grid of an element, that element is
+      computed in LTE with a warning, and `sme.nlte.strict = True` raises an
+      error instead. It stays in `sme.nlte`, so NLTE returns when the grid
+      covers the parameters again. 1.2 held the value of the highest node above
+      the grid, and 1.3.0rc1 to rc4 extrapolate linearly; either can use
+      coefficients the grid does not provide, and the extrapolation can make
+      them negative.
+    - Along depth, the logarithm of the departure coefficients is interpolated
+      linearly, and the edge value is used outside the depth range of a grid
+      model. The cubic spline through the coefficients themselves can return
+      negative values, also inside the grid (seen for Fe in cool giants).
+    - NLTE grids store `b = 1` at every level and depth, or no record at all,
+      for nodes where no model was computed (29 to 40 % of the nodes). PySME 1.2
+      and 1.3.0rc1 to rc4 interpolate with these values as if they were data,
+      which pulls the coefficients towards LTE in proportion to the
+      interpolation weight, without a message, while the lines stay flagged as
+      NLTE. Such nodes are detected (a node whose coefficients are all exactly 1
+      counts as not computed). A missing node with at most 2 missing in a row
+      along `teff` or `logg` (`monh` only if neither works) is filled from the
+      computed nodes on both sides, by linear interpolation of log b; if both
+      directions work, the one with fewer missing nodes is used, and the mean of
+      the two if equal. A cell that depends on a node that cannot be filled (3 or
+      more missing in a row, or no computed neighbour on one side) is treated as
+      outside the grid: LTE with a warning, or an error with
+      `sme.nlte.strict = True`.
+  Results with the option on differ from those with it off for stars near a grid
+  edge or whose interpolation cell contains a node that was not computed (for
+  the Ca example at [M/H] = 0, log g 3.5, 7000 K the coefficients differ by up
+  to 1 dex), and slightly everywhere in NLTE spectra because of the depth
+  interpolation. With the option off the results are identical to 1.3.0rc4 (checked
+  on the Ca grid at 125 points, bitwise). Added tests.
 - Guard against silently re-interpolating a populated grid atmosphere when an
   absolute abundance pattern changes `sme.monh`; PySME records the
   interpolation metallicity and freezes the existing structure when the
