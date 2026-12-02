@@ -141,6 +141,10 @@ version; for the spherical transfer on optical depth this is not decided.
 
 ### Fixed
 
+- Central depths of hydrogen lines (the `central_depth` column used by the
+  `cdr` line selection) were wrong, for example 0.92 instead of 0.63 for H beta
+  in a 4500 K giant; fixed in SMElib 6.13.25. With the default `almax` line
+  selection the spectra are unchanged.
 - `solve(..., derived_param=...)` with an abundance key: a derived He abundance
   was shifted by `-monh` (at `monh = -2`, requesting `A(He) = 10.93` gave
   12.93), so results with a derived He and nonzero `monh` were wrong. The log
