@@ -11,6 +11,7 @@ It covers the key data structures and controls that define spectra, line selecti
    rv.md
    continuum.md
    linelist.md
+   isotopes.md
    abund.md
    segment.md
    flux_inten.md

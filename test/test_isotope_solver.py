@@ -14,6 +14,7 @@ from .test_isotope_synthesis import components, model
 from . import test_linelist_order
 from .conftest import skipif_smelib
 
+pytestmark = skipif_smelib
 Q = "logiso C 12/13"
 
 
@@ -124,7 +125,6 @@ def test_mixture_change_invalidates_prepared_abundance_state(monkeypatch):
     assert options == [(True, False), (False, True)] * 2
 
 
-@skipif_smelib
 def test_legacy_wavelength_fit_same_bytes_with_fixed_mixture():
     make = test_linelist_order.make_sme
     def make_with_mixture(*args, **kwargs):

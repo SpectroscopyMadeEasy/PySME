@@ -11,6 +11,9 @@ from pysme.linelist.vald import ValdFile
 from pysme.sme import SME_Structure
 from pysme.synthesize import Synthesizer
 
+from .conftest import skipif_smelib
+
+pytestmark = skipif_smelib
 DATA = Path(__file__).parent
 CASES = ("molecular", "stellar", "long_stellar", "hydrogen", "legacy")
 

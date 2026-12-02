@@ -18,9 +18,8 @@ from pysme.sme import SME_Structure
 from pysme.sme_synth import SME_DLL
 from pysme.synthesize import Synthesizer, _compute_linelist_hash
 
-from .conftest import skipif_smelib
+from .conftest import skipif_smelib, skipif_smelib_isotopes
 
-pytestmark = skipif_smelib
 DATA = Path(__file__).parent
 GOLD = json.loads((DATA / "data/isotopes/reference_values.json").read_text())
 RARE = "(13)C(14)N"
@@ -70,6 +69,7 @@ def same(a, b):
     assert a.shape == b.shape and a.dtype == b.dtype and a.tobytes() == b.tobytes()
 
 
+@skipif_smelib_isotopes
 def test_binding(monkeypatch):
     import pysme.sme_synth as wrapper
     dll = SME_DLL()
@@ -99,6 +99,7 @@ def test_binding(monkeypatch):
 
 
 @pytest.mark.parametrize("scaled", [True, False])
+@skipif_smelib_isotopes
 def test_native_gf(scaled, tmp_path):
     base = DATA / "data/isotopes"
     path = base / ("short-all-unscaled.vald" if scaled else "long-all-unscaled.vald")
@@ -126,6 +127,7 @@ def opacity_cache(sme, dll, name):
     return np.stack([np.ctypeslib.as_array(row, shape=(len(sme.linelist),)) for row in rows])
 
 
+@skipif_smelib_isotopes
 def test_population_and_integrated_opacity():
     sme = model(components())
     synth = Synthesizer()
@@ -161,6 +163,7 @@ def test_population_and_integrated_opacity():
                 same(a[:, [0, 3]], b[:, [0, 3]])
 
 
+@skipif_smelib_isotopes
 def test_resident_ratios_selection_and_identity(monkeypatch):
     sme = model(components(ion=True)[[3, 4, 2, 0, 1]])
     synth = Synthesizer()
@@ -225,6 +228,7 @@ def test_policy(caplog):
     assert all(reason + "=1" in logs[0] for reason in ["homonuclear", "partially_labelled", "unparseable"])
 
 
+@skipif_smelib_isotopes
 def test_line_40001_survives_sort_discard_and_incremental_update(monkeypatch):
     small = components()
     # 39,997 out-of-window rows plus four real rows gives 40,001 *retained*.
@@ -261,6 +265,7 @@ def test_line_40001_survives_sort_discard_and_incremental_update(monkeypatch):
 
 @pytest.mark.parametrize("method, metric", [("update_almax", "almax_ratio"), ("update_cdr", "central_depth")])
 @pytest.mark.parametrize("parallel", [False, True])
+@skipif_smelib_isotopes
 def test_worker_mapping(method, metric, parallel):
     sme = model(components(ion=True)[[2, 0, 4, 1, 3]])
     ratio(sme, 3)
@@ -281,6 +286,7 @@ def test_worker_mapping(method, metric, parallel):
     np.testing.assert_allclose(metric_values[[1, 3, 0, 4]], expected, rtol=1e-11, atol=0.)
 
 
+@skipif_smelib_isotopes
 def test_disk_cache_and_compressed_database(tmp_path):
     sme = model(components())
     ratio(sme, 90)
@@ -334,6 +340,7 @@ np.save(sys.argv[2], flux(synth, sme))
     assert signature() != original
 
 
+@skipif_smelib_isotopes
 def test_real_cn_smoke():
     lines = ValdFile(str(DATA / "extract_all.lin"))
     wave_centers = [5000.36053, 5001.46343, 5001.84368, 5003.44237, 5003.77184]
@@ -383,6 +390,7 @@ def test_real_cn_smoke():
     print(f"CN+Fe window: {len(sme.linelist)} rows; max abs flux difference {difference:.9g}")
 
 
+@skipif_smelib_isotopes
 def test_single_layer_lte_and_zero_fraction():
     lines = components()
     lines._lines["gamvw"] = 239.249
@@ -429,6 +437,7 @@ def test_single_layer_lte_and_zero_fraction():
         assert dll.GetIsotopologueDiagnostic(3-inactive, 0)[0] > 0.
 
 
+@skipif_smelib_isotopes
 def test_matched_scaled_unscaled_spectra():
     original = components()
     sme = model(original)
@@ -445,6 +454,7 @@ def test_matched_scaled_unscaled_spectra():
     same(expected, flux(synth, sme))
 
 
+@skipif_smelib_isotopes
 def test_call_order(monkeypatch):
     import pysme.sme_synth as wrapper
     synth = Synthesizer()
@@ -472,6 +482,7 @@ def test_call_order(monkeypatch):
     assert calls == ["SetIsotopologues", "Ionization", "Opacity", "Transf"]
 
 
+@skipif_smelib_isotopes
 def test_cdr_disk_isolation_and_unknown_metadata(tmp_path):
     sme = model(components())
     ratio(sme, 90)
@@ -498,6 +509,7 @@ def test_cdr_disk_isolation_and_unknown_metadata(tmp_path):
         synth.update_cdr(fresh, line_precompute_database=tmp_path, allow_compute=False)
 
 
+@skipif_smelib
 def test_hydrogen_reference_sublist_inherits_mixture(monkeypatch):
     synth = Synthesizer()
     lines = components()

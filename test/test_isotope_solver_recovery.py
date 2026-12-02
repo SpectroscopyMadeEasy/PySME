@@ -16,9 +16,9 @@ from pysme.sme import SME_Structure
 from pysme.solve import solve
 from pysme.synthesize import Synthesizer
 
-from .conftest import skipif_smelib
+from .conftest import skipif_smelib_isotopes
 
-pytestmark = skipif_smelib
+pytestmark = skipif_smelib_isotopes
 CENTERS = [5000.36053, 5001.46343, 5001.84368, 5003.44237, 5003.77184]
 PARAMS = ["abund C", "logiso C 12/13"]
 CARBON, NITROGEN = 9.0, 8.7

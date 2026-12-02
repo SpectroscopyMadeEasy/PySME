@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import ctypes
+import sys
 from importlib.util import find_spec
 from os.path import dirname, join
 from pathlib import Path
@@ -9,10 +11,11 @@ from scipy.constants import speed_of_light
 
 from pysme.abund import Abund
 from pysme.linelist.vald import ValdFile
-from pysme.smelib.libtools import get_full_datadir, get_full_libfile
+from pysme.smelib.libtools import get_full_datadir, get_full_libfile, load_library
 
 # TODO create various kinds of default sme structures
 # then run test on all of the relevant ones
+
 
 def smelib_available():
     try:
@@ -29,6 +32,35 @@ def smelib_available():
 
 skipif_smelib = pytest.mark.skipif(
     not smelib_available(), reason="SMElib not available locally"
+)
+
+
+def smelib_isotopes_available():
+    if not smelib_available():
+        return False
+    try:
+        if sys.platform == "win32":
+            library = load_library(get_full_libfile())
+        from pysme.smelib import _smelib
+
+        if sys.platform != "win32":
+            # Resolve through the extension and its linked SMElib.
+            library = ctypes.CDLL(_smelib.__file__)
+        symbols = (
+            "SetIsotopologues",
+            "GetIsotopologueState",
+            "GetIsotopologueDiagnostic",
+        )
+        return all(
+            hasattr(_smelib, name) and hasattr(library, name) for name in symbols
+        )
+    except (ImportError, OSError):
+        return False
+
+
+skipif_smelib_isotopes = pytest.mark.skipif(
+    not smelib_isotopes_available(),
+    reason="Requires isotope functions in both the PySME extension and loaded SMElib",
 )
 
 
