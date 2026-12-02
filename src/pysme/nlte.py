@@ -289,6 +289,11 @@ class DirectAccessFile:
 class Grid:
     """NLTE Grid class that handles all NLTE data reading and interpolation"""
 
+    #: bool: Fill nodes that were not computed (b = 1 or no record) from computed
+    #: neighbours, or treat the cell as not covered. Off by default: the fill values
+    #: are then used as data, as in earlier versions. Set from `sme.nlte.fill_missing_nodes`.
+    fill_missing_nodes = False
+
     # @profile
     def __init__(
         self,
@@ -673,6 +678,14 @@ class Grid:
             return 10 ** np.mean([np.log10(e) for e in estimates], axis=0)
         return np.mean(estimates, axis=0)
 
+    def set_fill_missing_nodes(self, value):
+        """Switch the handling of nodes that were not computed; drops the cache if it changes"""
+        value = bool(value)
+        if value != self.fill_missing_nodes:
+            self.fill_missing_nodes = value
+            self.limits, self.bgrid = {}, None
+            self._outside = None
+
     def _fill_missing_nodes(self, x, t, g, f):
         """Replace the b = 1 and missing nodes of the cached subgrid
 
@@ -767,7 +780,10 @@ class Grid:
                 warnings.warn(
                     f"Missing Model for element {self.elem}: T={self._teff[t[j]]}, logg={self._grav[g[k]]}, feh={self._feh[f[l]]}, abund={self._xfe[x[i]]:.2f}"
                 )
-        self._fill_missing_nodes(x, t, g, f)
+        if self.fill_missing_nodes:
+            self._fill_missing_nodes(x, t, g, f)
+        else:
+            self._outside = None
         mask = np.zeros(self._depth.shape[:-1], bool)
         for i, j, k in itertools.product(f, g, t):
             mask[i, j, k] = True
@@ -1182,6 +1198,10 @@ class NLTE(Collection):
             "array: contains a flag for each line, whether it was calculated in NLTE (True) or not (False)"),
         ("strict", False, asbool, this,
             "bool: if True, raise an error instead of falling back to LTE when requested NLTE data cannot be applied to the current synthesis"),
+        ("fill_missing_nodes", False, asbool, this,
+            "bool: if True, nodes of the NLTE grids that were not computed (b = 1 at all levels and depths, or no record) are filled from computed neighbours "
+            "(at most 2 missing in a row), and cells that depend on nodes that cannot be filled are treated as outside the grid (LTE, or an error in strict mode). "
+            "If False (default) these nodes are used as data, as in earlier versions"),
         ("solar", None, this, this, "str: defines which default to use as the solar metallicitiies"),
         ("abund_format", "H=12", astype(str), this, "str: which abundance format to use for comparison"),
         ("selection", "energy", oneof("energy", "levels"), this, "str: which selection algorithm to use to match linelist and departure coefficients"),
@@ -1390,6 +1410,7 @@ class NLTE(Collection):
                 )
                 marked_for_removal += [elem]
                 continue
+            grid.set_fill_missing_nodes(self.fill_missing_nodes)
             try:
                 bmat = grid.get(sme.abund, sme.teff, sme.logg, sme.monh, sme.atmo)
             except NLTEGridCoverageError as exc:

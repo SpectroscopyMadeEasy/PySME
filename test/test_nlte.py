@@ -327,6 +327,9 @@ class _FakeRuntimeGrid:
         )
         self._bmat = bmat
 
+    def set_fill_missing_nodes(self, value):
+        self.fill_missing_nodes = value
+
     def get(self, abund, teff, logg, monh, atmo):
         return self._bmat
 
@@ -768,6 +771,7 @@ def _make_grid_with_holes(holes=(), missing=(), teff=_HOLE_TEFF, logg=_HOLE_LOGG
     ).copy()
     grid.limits, grid.bgrid = {}, None
     grid.scaled_rel_abund = lambda abund: abund
+    grid.fill_missing_nodes = True
     return grid
 
 
@@ -886,3 +890,64 @@ def test_a_filled_hole_is_inside_a_coverage_cell_next_to_it():
 
     assert not grid._outside.any()
     assert np.all(np.isfinite(result)) and np.all(result > 0)
+
+
+def test_filling_missing_nodes_is_off_by_default():
+    assert Grid.fill_missing_nodes is False
+    assert NLTE().fill_missing_nodes is False
+
+
+def test_with_the_switch_off_the_fill_values_are_used_as_data():
+    grid = _make_grid_with_holes(holes={(1, 1, 2)})
+    grid.fill_missing_nodes = False
+
+    at_hole = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[1])
+
+    np.testing.assert_array_equal(at_hole, 1.0)
+    assert grid._outside is None
+
+
+def test_with_the_switch_off_wide_holes_do_not_make_a_cell_uncovered():
+    grid = _make_grid_with_holes(holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)})
+    grid.fill_missing_nodes = False
+
+    result = _hole_get(grid, 4375.0, 2.0)   # raised NLTEGridCoverageError with the switch on
+
+    assert np.all(np.isfinite(result))
+
+
+def test_switching_the_option_drops_the_cache():
+    grid = _make_grid_with_holes(holes={(1, 1, 2)})
+    grid.fill_missing_nodes = False
+    _hole_get(grid, 4375.0, 2.75)
+    assert grid.bgrid is not None
+
+    grid.set_fill_missing_nodes(False)
+    assert grid.bgrid is not None            # unchanged: the cache stays
+    grid.set_fill_missing_nodes(True)
+    assert grid.bgrid is None and grid.limits == {}
+    _hole_get(grid, 4375.0, 2.75)
+    assert grid._outside is not None
+
+
+def test_the_option_is_saved_with_the_sme_structure(tmp_path):
+    sme = SME_Struct()
+    assert sme.nlte.fill_missing_nodes is False
+    sme.nlte.fill_missing_nodes = True
+    path = str(tmp_path / "option.sme")
+    sme.save(path)
+
+    assert SME_Struct.load(path).nlte.fill_missing_nodes is True
+
+
+def test_update_coefficients_passes_the_option_to_the_grid(monkeypatch):
+    sme = _setup_leaving_grid(monkeypatch)
+    grid = sme.nlte.get_grid(sme, "Ca", None)
+    sme.teff = 5000
+
+    sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
+    assert grid.fill_missing_nodes is False
+
+    sme.nlte.fill_missing_nodes = True
+    sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
+    assert grid.fill_missing_nodes is True

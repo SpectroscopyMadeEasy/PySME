@@ -59,7 +59,16 @@ computed in LTE (see [](#fallback-behaviour-and-strict-mode)).
 The NLTE grids contain nodes where no model was computed (the MARCS atmosphere
 does not exist there, for example hot stars of low gravity). Most grids store
 `b = 1` at every level and depth for them; some have no record at all. These
-values are fill values, not data, and PySME does not interpolate with them.
+values are fill values, not data. By default PySME still interpolates with them,
+as earlier versions did, which pulls the coefficients towards LTE without a
+message. Set
+
+```python
+sme.nlte.fill_missing_nodes = True
+```
+
+to treat them as described below. The option is off by default so that results
+do not change; it is meant to become the default in the next major version.
 
 - A missing node with at most 2 missing nodes in a row along `teff` or `logg`
   (along `monh` only if neither works) is filled by interpolating the logarithm
