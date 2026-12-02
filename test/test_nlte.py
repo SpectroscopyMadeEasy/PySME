@@ -327,8 +327,8 @@ class _FakeRuntimeGrid:
         )
         self._bmat = bmat
 
-    def set_fill_missing_nodes(self, value):
-        self.fill_missing_nodes = value
+    def set_safe_interpolation(self, value):
+        self.safe_interpolation = value
 
     def get(self, abund, teff, logg, monh, atmo):
         return self._bmat
@@ -556,6 +556,7 @@ def _make_grid_for_edge_test(subgrid_teff=3):
         for i in range(teff.size)
     }
     grid._depth = np.broadcast_to(_EDGE_DEPTH, (1, 1, teff.size, _EDGE_DEPTH.size)).copy()
+    grid.safe_interpolation = True
     return grid
 
 
@@ -771,7 +772,7 @@ def _make_grid_with_holes(holes=(), missing=(), teff=_HOLE_TEFF, logg=_HOLE_LOGG
     ).copy()
     grid.limits, grid.bgrid = {}, None
     grid.scaled_rel_abund = lambda abund: abund
-    grid.fill_missing_nodes = True
+    grid.safe_interpolation = True
     return grid
 
 
@@ -893,23 +894,23 @@ def test_a_filled_hole_is_inside_a_coverage_cell_next_to_it():
 
 
 def test_filling_missing_nodes_is_off_by_default():
-    assert Grid.fill_missing_nodes is False
-    assert NLTE().fill_missing_nodes is False
+    assert Grid.safe_interpolation is False
+    assert NLTE().safe_interpolation is False
 
 
 def test_with_the_switch_off_the_fill_values_are_used_as_data():
     grid = _make_grid_with_holes(holes={(1, 1, 2)})
-    grid.fill_missing_nodes = False
+    grid.safe_interpolation = False
 
     at_hole = _hole_get(grid, _HOLE_TEFF[2], _HOLE_LOGG[1])
 
-    np.testing.assert_array_equal(at_hole, 1.0)
+    np.testing.assert_allclose(at_hole, 1.0, rtol=1e-12)
     assert grid._outside is None
 
 
 def test_with_the_switch_off_wide_holes_do_not_make_a_cell_uncovered():
     grid = _make_grid_with_holes(holes={(1, 0, 1), (1, 0, 2), (1, 0, 3)})
-    grid.fill_missing_nodes = False
+    grid.safe_interpolation = False
 
     result = _hole_get(grid, 4375.0, 2.0)   # raised NLTEGridCoverageError with the switch on
 
@@ -918,13 +919,13 @@ def test_with_the_switch_off_wide_holes_do_not_make_a_cell_uncovered():
 
 def test_switching_the_option_drops_the_cache():
     grid = _make_grid_with_holes(holes={(1, 1, 2)})
-    grid.fill_missing_nodes = False
+    grid.safe_interpolation = False
     _hole_get(grid, 4375.0, 2.75)
     assert grid.bgrid is not None
 
-    grid.set_fill_missing_nodes(False)
+    grid.set_safe_interpolation(False)
     assert grid.bgrid is not None            # unchanged: the cache stays
-    grid.set_fill_missing_nodes(True)
+    grid.set_safe_interpolation(True)
     assert grid.bgrid is None and grid.limits == {}
     _hole_get(grid, 4375.0, 2.75)
     assert grid._outside is not None
@@ -932,12 +933,12 @@ def test_switching_the_option_drops_the_cache():
 
 def test_the_option_is_saved_with_the_sme_structure(tmp_path):
     sme = SME_Struct()
-    assert sme.nlte.fill_missing_nodes is False
-    sme.nlte.fill_missing_nodes = True
+    assert sme.nlte.safe_interpolation is False
+    sme.nlte.safe_interpolation = True
     path = str(tmp_path / "option.sme")
     sme.save(path)
 
-    assert SME_Struct.load(path).nlte.fill_missing_nodes is True
+    assert SME_Struct.load(path).nlte.safe_interpolation is True
 
 
 def test_update_coefficients_passes_the_option_to_the_grid(monkeypatch):
@@ -946,8 +947,45 @@ def test_update_coefficients_passes_the_option_to_the_grid(monkeypatch):
     sme.teff = 5000
 
     sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
-    assert grid.fill_missing_nodes is False
+    assert grid.safe_interpolation is False
 
-    sme.nlte.fill_missing_nodes = True
+    sme.nlte.safe_interpolation = True
     sme.nlte.update_coefficients(sme, _FakeDLL(), lfs_nlte=None)
-    assert grid.fill_missing_nodes is True
+    assert grid.safe_interpolation is True
+
+
+# --- the switch off: interpolation as in PySME 1.3.0rc4 ---------------------------
+def _legacy_get(teff, **kwargs):
+    grid = _make_grid_for_edge_test()
+    grid.safe_interpolation = False
+    grid.limits, grid.bgrid = {}, None
+    grid.scaled_rel_abund = lambda abund: abund
+    return grid, np.asarray(grid.get(0.0, teff, 4.0, 0.0, {"rhox": _EDGE_DEPTH}, **kwargs))
+
+
+def test_switch_off_extrapolates_linearly_below_and_above_the_grid(caplog):
+    with caplog.at_level("WARNING"):
+        _, below = _legacy_get(3700.0)
+    _, above = _legacy_get(4400.0)
+
+    np.testing.assert_allclose(below[:, 0], 1.0 + (-100 / 100) * 0.2, rtol=1e-12)
+    np.testing.assert_allclose(above[:, 0], 1.3 + (400 / 250) * 0.7, rtol=1e-12)
+    assert "Extrapolate on Fe NLTE grid" in caplog.text
+
+
+def test_switch_off_agrees_with_the_switch_on_inside_the_grid_for_flat_profiles():
+    _, off = _legacy_get(3850.0)
+    _, on = _edge_get(3850.0)
+
+    np.testing.assert_allclose(off, on, rtol=1e-12)
+
+
+def test_switch_off_interpolates_the_coefficients_along_depth_not_their_logarithm():
+    grid, profile = _steep_depth_grid()
+    grid.safe_interpolation = False
+    nodes = np.log10(_EDGE_DEPTH)
+    target = 10 ** (0.5 * (nodes[1:] + nodes[:-1]))
+
+    subgrid = np.asarray(grid.get(0.0, 4010.0, 4.0, 0.0, {"rhox": target}))
+
+    assert not np.allclose(subgrid[:, 0], np.sqrt(profile[1:] * profile[:-1]), rtol=1e-3)
