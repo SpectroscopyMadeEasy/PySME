@@ -1,6 +1,7 @@
 """Isotope fit parameter parsing, checkpoints, window selection and legacy fits."""
 from unittest.mock import patch
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,14 +9,17 @@ import numpy as np
 import pytest
 
 from pysme.isotopes import IsotopeMixture
+from pysme.linelist.vald import ValdFile
+from pysme.synthesize import Synthesizer
 from pysme.sme import SME_Structure
 from pysme.solve import SME_Solver, solve
 from .test_isotope_synthesis import components, model
 from . import test_linelist_order
-from .conftest import skipif_smelib
+from .conftest import skipif_smelib, skipif_smelib_isotopes
 
 pytestmark = skipif_smelib
 Q = "logiso C 12/13"
+IR_LINES = Path(__file__).parent / "data/isotopes/ir-reversal.vald"
 
 
 def test_scalars_and_checkpoint(tmp_path):
@@ -94,6 +98,73 @@ def test_preflight_only_in_fit_windows():
     solver.parameter_names = solver.sanitize_parameter_names(s, [Q])
     s.linelist._lines.iloc[1, s.linelist.columns.get_loc("gf_basis")] = "intrinsic"
     solver._validate_ratio_windows(s, [0])
+
+
+@pytest.mark.parametrize("tag, parameter", [
+    ("(12)C(15)N", "logiso N 14/15"),
+    ("(12)C(17)O", "logiso O 16/17"),
+])
+def test_unknown_ir_basis_refuses_fit(tag, parameter):
+    lines = ValdFile(IR_LINES)
+    selected = lines[lines.isotope_label == tag]
+    assert selected.gf_basis.tolist() == ["unknown"]
+    s = model(selected, selected.wlcent[0] + np.linspace(-.1, .1, 21))
+    s.isotopes = IsotopeMixture()
+    s.spec = [np.ones(21)]
+    with pytest.raises(ValueError, match="unknown gf basis") as exc:
+        solve(s, [parameter])
+    assert tag in str(exc.value)
+
+
+@skipif_smelib_isotopes
+def test_kco_warning_in_ratio_solve(caplog):
+    lines = ValdFile(IR_LINES)
+    lines = lines[lines.gf_basis == "reference_scaled"]
+    # Place the five measured transitions on separate pixels of one short test grid.
+    centers = np.array([9360., 9360.2, 9360.4, 9360.6, 9360.8])
+    lines._lines["wlcent"] = centers
+    s = model(lines, np.linspace(9359.9, 9360.9, 101))
+    s.isotopes = IsotopeMixture()
+    s.vrad_flag = s.cscale_flag = "none"
+    Synthesizer().synthesize_spectrum(s)
+    assert "KCO rule" not in caplog.text
+    s.spec = [np.asarray(s.synth[0]).copy()]
+    s.uncs = [np.ones(101)]
+    # Exclude 12C18O while retaining both carbon families and the other KCO rows.
+    s.mask = [(abs(s.wave[0] - centers[-1]) > .02).astype(int)]
+
+    solve(s, [Q, "logiso O 16/18"])
+    records = [r for r in caplog.records if "KCO rule" in r.getMessage()]
+    assert len(records) == 1 and records[0].levelno == logging.WARNING
+    for detail in ("KCO rule to 2 of the lines", "Kurucz", "DR17 (Li2015)", "9360-24240 A",
+                   "0.096 dex for 12C16O (2221", "0.044 dex for 13C16O (2219",
+                   "0.041 dex for 12C18O (2255",
+                   "can bias a fitted isotope ratio"):
+        assert detail in records[0].getMessage()
+
+    caplog.clear()
+    solve(s, ["abund C"])
+    assert "KCO rule" not in caplog.text
+    s.mask = [(s.wave[0] < centers[2] - .05).astype(int)]
+    solve(s, [Q])
+    assert "KCO rule" not in caplog.text
+
+
+@pytest.mark.parametrize("declaration", ["override", "unscaled"])
+def test_kco_warning_uses_applied_rule(tmp_path, caplog, declaration):
+    if declaration == "override":
+        lines = ValdFile(IR_LINES, reference_fractions={"(12)C(16)O": .5})
+    else:
+        path = tmp_path / "unscaled.vald"
+        path.write_text(IR_LINES.read_text().replace("were scaled", "were NOT scaled"))
+        lines = ValdFile(path)
+    main = lines[lines.isotope_label == "(12)C(16)O"]
+    s = model(main, main.wlcent[0] + np.linspace(-.1, .1, 21))
+    s.isotopes = IsotopeMixture()
+    solver = SME_Solver()
+    solver.parameter_names = solver.sanitize_parameter_names(s, [Q])
+    solver._validate_ratio_windows(s, [0])
+    assert "KCO rule" not in caplog.text
 
 
 def test_missing_requested_isotope_pair():

@@ -1,0 +1,36 @@
+                                                                     Lande factors        Damping parameters
+Elm Ion       WL_air(A)  log gf* E_low(eV) J lo  E_up(eV) J up   lower   upper    mean   Rad.  Stark    Waals
+'CN 1',      9360.02102,  -4.613,  3.4705, 19.5,  4.7948, 18.5, 99.000, 99.000, 99.000, 0.710, 0.000, 0.000,
+  Hb                                                3s2.4s2.1p4.5s1          X,2,0,f,20,15
+  Hb                                                3s2.4s2.1p3.5s2          A,2,1,f,19,19
+'_                             2 wl:SLRBB   2 gf:SLRBB   2 SLRBB   2 SLRBB   2 SLRBB   2 SLRBB   2 SLRBB   2 SLRBB   2 SLRBB    (13)C(14)N'
+'CN 1',      9360.15334,  -1.377,  1.6909, 72.5,  3.0152, 71.5, 99.000, 99.000, 99.000, 6.170, 0.000, 0.000,
+  Hb                                                  3s2.4s2.1p4.5s1          X,2,0,,72,2
+  Hb                                                 3s2.4s2.1p3.5s2          A,2,1,e,71,4
+'_                             9 wl:KCN   9 gf:KCN   9 KCN   9 KCN   9 KCN   9 KCN   9 KCN   9 KCN   9 KCN    (12)C(14)N'
+'CN 1',      9360.85712,  -3.982,  0.2392, 31.5,  1.5633, 31.5, 99.000, 99.000, 99.000, 0.710, 0.000, 0.000,
+  Hb                                                 3s2.4s2.1p4.5s1          X,2,0,f,32,0
+  Hb                                                 3s2.4s2.1p3.5s2          A,2,1,e,32,1
+'_                            24 wl:SLRBB  24 gf:SLRBB  24 SLRBB  24 SLRBB  24 SLRBB  24 SLRBB  24 SLRBB  24 SLRBB  24 SLRBB    (12)C(15)N'
+'CO 1',      9635.10602,  -8.783,  5.3222, 11.0,  6.6087, 12.0, 99.000, 99.000, 99.000, 2.000, 0.000, 0.000,
+  Hb                                               4s2.5s2.1p4              X,2,0,,none,23
+  Hb                                                   4s2.5s2.1p4          X,2,0,,none,30
+'_                            90 wl:KCO  90 gf:KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO    (12)C(16)O'
+'CO 1',      9704.15195, -12.209,  5.2651, 11.0,  6.5424, 12.0, 99.000, 99.000, 99.000, 2.000, 0.000, 0.000,
+  Hb                                               4s2.5s2.1p4              X,2,0,,none,23
+  Hb                                                   4s2.5s2.1p4          X,2,0,,none,30
+'_                            90 wl:KCO  90 gf:KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO    (12)C(17)O'
+'CO 1',      9757.47706, -10.732,  5.2221, 11.0,  6.4925, 12.0, 99.000, 99.000, 99.000, 2.000, 0.000, 0.000,
+  Hb                                               4s2.5s2.1p4              X,2,0,,none,23
+  Hb                                                   4s2.5s2.1p4          X,2,0,,none,30
+'_                            90 wl:KCO  90 gf:KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO    (13)C(16)O'
+'CO 1',      9768.03573, -11.480,  5.2137, 11.0,  6.4827, 12.0, 99.000, 99.000, 99.000, 2.000, 0.000, 0.000,
+  Hb                                               4s2.5s2.1p4              X,2,0,,none,23
+  Hb                                                   4s2.5s2.1p4          X,2,0,,none,30
+'_                            90 wl:KCO  90 gf:KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO  90 KCO    (12)C(18)O'
+* oscillator strengths were scaled by the solar isotopic ratios.
+ References:
+  2. Brooke 2014 calc:  13C14N
+  9. Kurucz 2010 obs:  CN
+ 24. Brooke 2014 calc:  12C15N
+ 90. Kurucz 2010 obs:  CO

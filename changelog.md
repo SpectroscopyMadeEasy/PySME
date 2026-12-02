@@ -84,7 +84,10 @@ PySME 1.3 is the last release series that supports Python 3.10.
 - Synthesize labelled isotope components with a specified mixture and fit
   isotope number ratios with `logiso` parameters. Isotope synthesis and fitting
   require an isotope-aware PySME extension and SMElib (`SetIsotopologues` and
-  `GetIsotopologueState`).
+  `GetIsotopologueState`). Scaled VALD extracts now use AGSS09 reversal
+  rules for KCN ¹²C¹⁴N, SLRBB ¹³C¹⁴N and KCO ¹²C¹⁶O, ¹³C¹⁶O and ¹²C¹⁸O.
+  Ratio fits warn when their selected lines use a KCO rule because the
+  recovered Kurucz strengths differ from DR17 by isotopologue.
 - Native Windows x64 wheels (Python 3.12), built and tested in CI and attached
   to GitHub releases. They are not published to PyPI. On Windows, PySME sets the
   C runtime's `LC_CTYPE` to UTF-8 before SMElib opens files, so paths with

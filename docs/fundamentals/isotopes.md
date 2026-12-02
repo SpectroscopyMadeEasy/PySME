@@ -29,6 +29,42 @@ deciding the basis.
   Ratio fitting rejects unsupported or unknown-basis labels of the fitted
   element in the selected fit pixels.
 
+### Registered VALD reversal rules
+
+PySME matches the literal `gf:` token, parent species and isotope tag. The
+reference weight is the product of the AGSS09 number fractions for the named
+sites. For `(24)MgH` the rule uses the Mg fraction alone. Residuals below
+are reversed log gf minus the comparison log gf, in dex.
+
+| gf source | Parent | Isotopologue | Measurement |
+| --- | --- | --- | --- |
+| `BRW` | CN 1 | ¹²C¹⁴N | Scaled and unscaled 3569 Å lines agree within 0.0005 dex after reversal. |
+| `KCN` | CN 1 | ¹²C¹⁴N | Median −0.00017 dex for 3,905 pairs with Kurucz. |
+| `SLRB` | CN 1 | ¹³C¹⁴N | Median +0.00205 dex for 116 optical pairs with Sneden et al. (2014). |
+| `SLRBB` | CN 1 | ¹³C¹⁴N | Median +0.00216 dex for 40,296 infrared pairs with Sneden et al. (2014). |
+| `KCO` | CO 1 | ¹²C¹⁶O | Median −0.00013 dex for 20,777 pairs with Kurucz. |
+| `KCO` | CO 1 | ¹³C¹⁶O | Median +0.00220 dex for 20,442 pairs with Kurucz. |
+| `KCO` | CO 1 | ¹²C¹⁸O | Median +0.00080 dex for 20,423 pairs with Kurucz. |
+| `KMGH` | MgH 1 | ²⁴MgH | Scaled and unscaled 6556 Å lines agree within 0.0005 dex. Only the Mg weight is resolved at the printed precision. |
+
+The 5000 Å optical extract spells the Sneden gf token `SLRB`. The
+9360–24240 Å extract spells it `SLRBB`. Both spellings have a rule for
+¹³C¹⁴N. In scaled files the basis remains unknown for `SLRBB` ¹²C¹⁵N and
+`KCO` ¹²C¹⁷O, whose median residuals were −0.09001 and −0.00581 dex.
+Neither rare `KCN` tag (¹³C¹⁴N, ¹²C¹⁵N) occurred in the measured extract.
+These rare `KCN` tags and the scaled OH, CH and C₂ components have no
+registered reversal rule. A line list saved in a `.sme` file keeps its stored
+basis; reading the VALD extract again applies the rules.
+
+The `KCO` reversal recovers the Kurucz strengths. For lines in the
+9360–24240 Å extract shared with DR17 (Li2015), reversed log gf are lower by
+a median of 0.096 dex for ¹²C¹⁶O (2,221 common lines), 0.044 dex for ¹³C¹⁶O
+(2,219) and 0.041 dex for ¹²C¹⁸O (2,255). The isotopologue-dependent
+difference can bias a fitted isotope ratio. A `logiso` fit logs one warning
+with the number of rows in its fit windows that use a `KCO` rule. For
+`KCN` ¹²C¹⁴N, the reversed log gf are **higher** than DR17 by a median of
+0.044 dex on 709 common lines.
+
 ## Set a mixture
 
 `sme.isotopes` defaults to `None`. Assigning `IsotopeMixture()` starts from the

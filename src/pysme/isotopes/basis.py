@@ -17,6 +17,16 @@ _HFS = re.compile(r"\bno-hfs\b|\bhfs:[^\s']+|\\hfs\s+\S+\s+\S+", re.I)
 REVERSE_RULES = {
     ("BRW", "CN 1", "(12)C(14)N"): ((("C", 12), ("N", 14)), "3569 A pair, within 0.0005 dex"),
     ("SLRB", "CN 1", "(13)C(14)N"): ((("C", 13), ("N", 14)), "Sneden comparison, median +0.002 dex residual"),
+    ("KCN", "CN 1", "(12)C(14)N"): (
+        (("C", 12), ("N", 14)), "3905 IR pairs with Kurucz, median -0.00017 dex residual"),
+    ("SLRBB", "CN 1", "(13)C(14)N"): (
+        (("C", 13), ("N", 14)), "40296 IR pairs with Sneden, median +0.00216 dex residual"),
+    ("KCO", "CO 1", "(12)C(16)O"): (
+        (("C", 12), ("O", 16)), "20777 IR pairs with Kurucz, median -0.00013 dex residual"),
+    ("KCO", "CO 1", "(13)C(16)O"): (
+        (("C", 13), ("O", 16)), "20442 IR pairs with Kurucz, median +0.00220 dex residual"),
+    ("KCO", "CO 1", "(12)C(18)O"): (
+        (("C", 12), ("O", 18)), "20423 IR pairs with Kurucz, median +0.00080 dex residual"),
     ("KMGH", "MgH 1", "(24)MgH"): ((("Mg", 24),), "6556 A pair; only Mg weight resolved at printed precision"),
 }
 

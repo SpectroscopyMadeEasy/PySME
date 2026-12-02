@@ -72,6 +72,45 @@ def test_korg_and_mgh_measurements(read):
     assert table.ids.tolist() == [-1, -1] and table.reasons == ("partially_labelled",) * 2
 
 
+# Air wavelengths and original log gf are matched VALD/Kurucz or VALD/Sneden
+# transitions. The AGSS09 factors are the printed fractions for the two sites.
+@pytest.mark.parametrize("wl, source, species, tag, product, raw, original", [
+    (9360.15334, "KCN", "CN 1", "(12)C(14)N", .988938 * .99771, -1.377, -1.371),
+    (9360.02102, "SLRBB", "CN 1", "(13)C(14)N", .011062 * .99771, -4.613, -2.6580687),
+    (9635.10602, "KCO", "CO 1", "(12)C(16)O", .988938 * .997621, -8.783, -8.777),
+    (9757.47706, "KCO", "CO 1", "(13)C(16)O", .011062 * .997621, -10.732, -8.777),
+    (9768.03573, "KCO", "CO 1", "(12)C(18)O", .988938 * .002000, -11.480, -8.777),
+])
+def test_ir_reversal(read, wl, source, species, tag, product, raw, original):
+    lines = read(DATA / "ir-reversal.vald")
+    row, = lines[lines.wlcent == wl]
+    assert (row.gf_source, row.species, row.isotope_label) == (source, species, tag)
+    assert row.gf_basis == "reference_scaled" and row.gflog == raw
+    assert row.log_weight_ref == pytest.approx(np.log10(product), abs=1e-12)
+    assert row.gflog_intrinsic == pytest.approx(raw - np.log10(product), abs=1e-12)
+    assert row.gflog_intrinsic == pytest.approx(original, abs=.003)
+
+
+def test_unmeasured_kcn_tags_have_no_rule():
+    for tag in ("(13)C(14)N", "(12)C(15)N"):
+        assert ("KCN", "CN 1", tag) not in REVERSE_RULES
+
+
+def test_ir_basis_with_explicit_weights_or_unscaled_declaration(tmp_path):
+    path = DATA / "ir-reversal.vald"
+    tag = "(13)C(16)O"
+    overridden = ValdFile(path, reference_fractions={tag: .2})
+    row, = overridden[overridden.isotope_label == tag]
+    assert (row.isotope_rule, row.gf_basis) == ("user", "reference_scaled")
+    assert row.gflog_intrinsic == pytest.approx(row.gflog - np.log10(.2))
+
+    unscaled = tmp_path / "unscaled.vald"
+    unscaled.write_text(path.read_text().replace("were scaled", "were NOT scaled"))
+    lines = ValdFile(unscaled, reference_fractions={tag: .2})
+    assert set(lines.gf_basis) == {"intrinsic"}
+    np.testing.assert_array_equal(lines.gflog_intrinsic, lines.gflog)
+
+
 def test_rare_cn_and_override(read, tmp_path):
     lines = read("test/extract_all.lin")
     rare = lines[lines.isotope_label == "(13)C(14)N"]

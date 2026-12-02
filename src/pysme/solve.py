@@ -975,6 +975,20 @@ class SME_Solver:
                 selected[selected] = sme.mask_line[segment][pixels]
             inside |= selected
         lines = sme.linelist[inside]
+        # The stored rule identifies the weight actually used, including after a .sme reload.
+        kco_count = 0
+        if "isotope_rule" in lines.columns and "gf_basis" in lines.columns:
+            rules = lines.isotope_rule[lines.gf_basis == "reference_scaled"]
+            kco_count = sum(str(rule).endswith("/KCO") for rule in rules)
+        if kco_count:
+            logger.warning(
+                "This isotope-ratio fit applies a KCO rule to %d of the lines in its fit windows. "
+                "The reversal recovers the Kurucz strengths. Compared with DR17 (Li2015) in 9360-24240 A, reversed "
+                "log gf are lower by a median of 0.096 dex for 12C16O (2221 common lines), "
+                "0.044 dex for 13C16O (2219), and 0.041 dex for 12C18O (2255). "
+                "The isotopologue-dependent difference can bias a fitted isotope ratio.",
+                kco_count,
+            )
         families = {}
         for name, (element, pivot, isotope) in self._ratio_parameters.items():
             if element not in families:
