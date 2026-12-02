@@ -61,6 +61,8 @@ extern "C" const char *SME_DLL GetWavelengthMedium(int n, void *arg[]);   /* "ai
 extern "C" const char *SME_DLL SetLineInfoMode(int n, void *arg[]);   /* Set handling mode for precomputed line info */
 extern "C" const char *SME_DLL SetAdaptiveTransferGridMode(int n, void *arg[]); /* Select batched/legacy adaptive transfer */
 extern "C" const char *SME_DLL SetContinuumScatteringSourceMode(int n, void *arg[]); /* 0=Planck, 1=continuum J, 2=line-inclusive J */
+/* GetContinuumScatteringCapabilities is resolved at runtime for older libraries. */
+extern "C" const char *SME_DLL GetContinuumScatteringCapabilities(int n, void *arg[]);
 extern "C" int SME_DLL ScatteringFeautrierGreyTest(double epsilon, double tau_max, int ndepth, double *surface_j, double *surface_source);
 extern "C" const char *SME_DLL SetContinuumOpacityGrid(int n, void *arg[]); /* Configure exact/adaptive continuum opacity */
 extern "C" const char *SME_DLL GetContinuumOpacityGridStats(int n, void *arg[]); /* Return continuum-grid counters */

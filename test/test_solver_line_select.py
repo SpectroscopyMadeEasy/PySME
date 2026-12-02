@@ -432,6 +432,30 @@ def test_update_cdr_parallel_worker_failure_propagates(monkeypatch):
         synth.update_cdr(sme, parallel=True, n_jobs=2, show_progress_bars=False)
 
 
+def test_parallel_cdr_preserves_mode_two_source_errors(monkeypatch):
+    sme = _prepare_sme()
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    sme.line_select_chunk_size = max(1, len(sme.linelist) // 2)
+    synth = _make_minimal_synth()
+    error = RuntimeError("NLTE mode 2 invalid thermal opacity")
+
+    def fake_pqdm(chunks, compute, *, exception_behaviour="ignore", **kwargs):
+        if exception_behaviour == "immediate":
+            raise error
+        return [error] * len(chunks)
+
+    monkeypatch.setattr(
+        Synthesizer, "synthesize_spectrum",
+        lambda self, sub_sme: _fake_cdr_chunk_synthesis(sub_sme),
+    )
+    monkeypatch.setattr(synth_mod, "pqdm", fake_pqdm)
+
+    with pytest.raises(RuntimeError, match="invalid thermal opacity") as caught:
+        synth.update_cdr(sme, parallel=True, n_jobs=2, show_progress_bars=False)
+    assert caught.value is error
+
+
 def test_synthesize_aliases_cdr_database_to_line_precompute_database(monkeypatch):
     sme = _prepare_sme()
     captured = {}
