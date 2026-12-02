@@ -50,6 +50,42 @@ such as `sme.abund.monh = ...` are rejected as ambiguous. Use the public
 `sme.monh = ...` setter to explicitly request a new grid interpolation, or
 construct a fresh grid atmosphere.
 
+## Spherical transfer on optical depth
+
+With an SMElib build providing `InputModelEx` and the `SPH:TAU` capability,
+both spherical and plane-parallel transfer can use a reference optical-depth
+coordinate. For example:
+
+```python
+sme.atmo.source = "marcs2014.sav"
+sme.atmo.geom = "SPH"
+sme.atmo.interp = "TAU"
+sme.atmo.depth = "TAU"
+```
+
+`interp` selects the coordinate for interpolating atmospheric structures;
+`depth` selects the coordinate for radiative transfer. They remain independent.
+The source must supply `tau` at `wlstd` (5000 Å by default), rather than
+Rosseland optical depth or logarithmic optical depth. For a MARCS table with
+`lgTau5`, use `tau = 10**lgTau5`. Spherical models also require `radius` and
+`height` in cm, with `radius + height > 0` and heights decreasing inward.
+The input depth coordinate must increase inward.
+
+Spherical rays retain their geometric path lengths. Transfer integrates
+`d(tau)` with wavelength opacity divided by the continuum extinction at
+`wlstd`. The reference includes absorption and scattering. Continuum-scattering
+source calculations use the same coordinate transformation. The existing
+scattering-source option and its defaults are unchanged.
+
+PySME sends SPH+TAU through the new explicit native interface. A library
+lacking this capability raises an error; it cannot silently interpret TAU
+as RHOX. The three historical geometry/depth combinations retain their old
+input interface. Default geometry and file-loader depth choices are unchanged.
+See the [SPH+TAU testing guide](../dev/sph_tau_testing.md) for build and
+coordinate-consistency checks. Independently tabulated MARCS TAU and RHOX
+need not produce identical spectra, because their opacities and radial
+column definitions can differ from the controlled transformation used there.
+
 ## Atmosphere grids:
 
 - recommended:
