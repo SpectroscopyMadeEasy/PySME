@@ -37,6 +37,12 @@ for a long format linelist. For a list of the linelist parameters,
 see [](linelist).
 ```
 
+```{admonition} Isotope number ratios
+With `sme.isotopes` set, `logiso C 12/13` fits log₁₀[N(¹²C)/N(¹³C)].
+The default bounds are 0 to 3 dex. Include `abund C` to fit total carbon
+abundance at the same time. [Isotope fitting example](../fundamentals/isotopes.md)
+```
+
 ## Bounds
 
 Most parameters have bounds. PySME gets the bounds of each parameter from the

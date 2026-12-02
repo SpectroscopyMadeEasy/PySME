@@ -22,6 +22,14 @@ Here are the fields
 - `pder`: The jacobian, i.e. the derivate at each point for each parameter
 - `resid`: The residual between observation and model
 
+## Isotope ratios
+
+`sme.fitresults.isotope_ratio(name)` returns the linear ratio, its propagated
+uncertainty and the correlation of the log ratio with the fitted abundance
+of the same element. With `formal=True` it propagates the unscaled
+`formal_uncertainties`. Check `ratio_flags[name]` when interpreting a NaN
+uncertainty. [Reading isotope fits](../fundamentals/isotopes.md)
+
 ## Uncertainties
 
 As mentioned above we estimate the uncertainties using a special metric.

@@ -19,6 +19,15 @@ vald = ValdFile("my_linelist.lin")
 sme.linelist = vald
 ```
 
+### Isotope components
+
+`ValdFile` reads the mass tag from the reference field and the scaling
+declaration from the file. `isotope_label`, `isotope_sites` and `isotope_kind`
+describe the component. `isotope_declaration` records the file convention.
+`gflog` keeps the file value. Inspect `gf_basis`, `log_weight_ref` and
+`gflog_intrinsic` for its interpretation, and `gf_source` and `isotope_rule`
+for the source and reversal used. [Preparing an isotope line list](isotopes.md)
+
 ## Linelist is essentially a DataFrame
 
 Internally, PySME stores `LineList` data in a `pandas.DataFrame`

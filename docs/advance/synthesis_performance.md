@@ -47,6 +47,11 @@ In most cases, users do not need to choose between these paths. Legacy and
 internal-selection modes remain available for compatibility and specialized
 workflows; see {ref}`Compatibility controls <compatibility-controls>`.
 
+With an isotope mixture and labelled lines, PySME retains the supplied line
+list for internal preparation. A weak component can strengthen when its
+fraction changes. In a 1,315-line example this increased repeat synthesis
+time from 0.43 s to 3.22 s. [Isotope line selection and timings](isotope_gf.md)
+
 ### `wave` is not `wint`
 
 `sme.wave` specifies where the final spectrum is returned. `sme.wint`

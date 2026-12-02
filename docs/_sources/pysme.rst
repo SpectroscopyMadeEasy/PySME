@@ -75,6 +75,14 @@ pysme.iliffe\_vector module
     :undoc-members:
     :show-inheritance:
 
+pysme.isotopes package
+----------------------
+
+.. automodule:: pysme.isotopes
+    :members: IsotopeMixture, LineLabel, parse_label, build_isotopologue_table, build_line_input, validate_ratio_lines, load_data
+    :imported-members:
+    :undoc-members:
+
 pysme.large\_file\_storage module
 -------------------------------------
 

@@ -1,127 +1,197 @@
 # Isotope mixtures and number ratios
 
-A labelled transition can be synthesized with the abundance and mass of its
-isotope component. PySME uses the isotope fraction for an atomic component.
-For a supported heteronuclear diatomic molecule such as CN, CH or CO, it uses
-the product of the two site fractions and a temperature-dependent correction
-to the parent molecular population. The atmosphere and elemental abundances
-are held fixed when only the isotope mixture changes.
+```{admonition} Experimental
+Isotope synthesis and fitting require a PySME extension and an SMElib that
+provide `SetIsotopologues` and `GetIsotopologueState`.
+```
 
-## Line labels and oscillator strengths
+An isotope mixture sets the relative numbers of isotopes within each element.
+Changing the mixture holds the total elemental abundances and atmosphere fixed.
+For a labelled atomic line PySME uses the isotope's number fraction and mass.
+For a molecular line it also corrects the parent population for the
+isotopologue's reduced mass and zero-point energy.
 
-Supply a component wavelength, a mass label for every site (for example
-`(13)C(14)N`), and the component oscillator strength. Any hyperfine component
-strength must already be included. `ValdFile` reads the isotope tag and the
-file's declaration about solar isotope scaling. The filename has no role in
-deciding the basis.
+For example, in a single layer at 4500 K, the frequency-integrated absorption
+of an isolated weak ¹³C¹⁴N or ¹³C¹⁶O line is about 0.025 dex lower than when
+only the oscillator strength is scaled by the isotope fractions. For ¹³C¹H the
+difference is about 0.003 dex. These values assume a fixed continuum. Line
+depths also depend on the width and on transfer through the atmosphere.
 
-- For an explicit unscaled declaration, `gflog` is intrinsic.
-- For a scaled declaration, the conversion is
-  `gflog_intrinsic = gflog - log10(reference_fraction)`. PySME reverses the
-  weighting when it has a verified rule for the gf source, species and tag, or
-  when you supply the known weight by tag in `ValdFile(..., reference_fractions=...)`.
-  The stored `gflog` keeps its file value.
-- A missing or contradictory declaration, or a scaled component with no known
-  reference weight, leaves the basis unknown. With isotope treatment enabled,
-  a supported component with unknown basis raises an error identifying the row.
-  Unlabelled rows retain their file strength. Unsupported labels also retain
-  their file strength in synthesis, with a warning giving counts by reason.
-  Ratio fitting rejects unsupported or unknown-basis labels of the fitted
-  element in the selected fit pixels.
+## Prepare the line list
 
-### Registered VALD reversal rules
+Supply a wavelength and oscillator strength for each component, including its
+share of any hyperfine splitting. Keep the parent in `species` (e.g. `CN 1`).
+The VALD reference field must identify the mass at every site, e.g.
+`(13)C(14)N`. An `iso:` citation alone gives no mass number.
 
-PySME matches the literal `gf:` token, parent species and isotope tag. The
-reference weight is the product of the AGSS09 number fractions for the named
-sites. For `(24)MgH` the rule uses the Mg fraction alone. Residuals below
-are reversed log gf minus the comparison log gf, in dex.
+`ValdFile` reads the scaling declaration in the file, regardless of its name.
 
-| gf source | Parent | Isotopologue | Measurement |
-| --- | --- | --- | --- |
-| `BRW` | CN 1 | ¹²C¹⁴N | Scaled and unscaled 3569 Å lines agree within 0.0005 dex after reversal. |
-| `KCN` | CN 1 | ¹²C¹⁴N | Median −0.00017 dex for 3,905 pairs with Kurucz. |
-| `SLRB` | CN 1 | ¹³C¹⁴N | Median +0.00205 dex for 116 optical pairs with Sneden et al. (2014). |
-| `SLRBB` | CN 1 | ¹³C¹⁴N | Median +0.00216 dex for 40,296 infrared pairs with Sneden et al. (2014). |
-| `KCO` | CO 1 | ¹²C¹⁶O | Median −0.00013 dex for 20,777 pairs with Kurucz. |
-| `KCO` | CO 1 | ¹³C¹⁶O | Median +0.00220 dex for 20,442 pairs with Kurucz. |
-| `KCO` | CO 1 | ¹²C¹⁸O | Median +0.00080 dex for 20,423 pairs with Kurucz. |
-| `KMGH` | MgH 1 | ²⁴MgH | Scaled and unscaled 6556 Å lines agree within 0.0005 dex. Only the Mg weight is resolved at the printed precision. |
+- **Unscaled.** Look for `* oscillator strengths were NOT scaled by the solar isotopic ratios.`
+  The file gives intrinsic component strengths and PySME needs no reversal rule.
+  For VALD **Extract All** or **Extract Element** by email, put `No isotopic scaling`
+  on its own options line, before the wavelength interval. **Extract Stellar**
+  lists `isotopic scaling off`. VALD describes solar-fraction scaling for
+  molecular isotopologues in its line-list catalogue.
+  [Extract All and Element options](https://www.astro.uu.se/valdwiki/presformat_output) ·
+  [Extract Stellar options](https://www.astro.uu.se/valdwiki/select_output) ·
+  [Molecular data](https://www.astro.uu.se/valdwiki/VALD3linelists#Molecular_data)
+- **Scaled.** PySME subtracts the log of the reference fraction from the file
+  log gf before applying the requested mixture. It has reversal rules for
+  specific CN (`BRW`, `KCN`, `SLRB`, `SLRBB`), CO (`KCO`) and MgH
+  (`KMGH`) tags. See the [rules and their accuracy](../advance/isotope_gf.md).
+  If you know the original weight, pass it by tag, e.g.
+  `ValdFile(path, reference_fractions={"(13)C(14)N": f_ref})`.
+  Use the positive **linear weight used in the extraction** (at most one).
+  This overrides the rule for every matching tag in that file.
+- **Unknown.** A missing or contradictory declaration leaves the basis unknown,
+  as does a scaled component with no known weight. Check the extraction or
+  obtain intrinsic strengths. Never delete refused lines to get past the
+  error. Their absorption would be missing from the model.
 
-The 5000 Å optical extract spells the Sneden gf token `SLRB`. The
-9360–24240 Å extract spells it `SLRBB`. Both spellings have a rule for
-¹³C¹⁴N. In scaled files the basis remains unknown for `SLRBB` ¹²C¹⁵N and
-`KCO` ¹²C¹⁷O, whose median residuals were −0.09001 and −0.00581 dex.
-Neither rare `KCN` tag (¹³C¹⁴N, ¹²C¹⁵N) occurred in the measured extract.
-These rare `KCN` tags and the scaled OH, CH and C₂ components have no
-registered reversal rule. A line list saved in a `.sme` file keeps its stored
-basis; reading the VALD extract again applies the rules.
+## Synthesize two mixtures
 
-The `KCO` reversal recovers the Kurucz strengths. For lines in the
-9360–24240 Å extract shared with DR17 (Li2015), reversed log gf are lower by
-a median of 0.096 dex for ¹²C¹⁶O (2,221 common lines), 0.044 dex for ¹³C¹⁶O
-(2,219) and 0.041 dex for ¹²C¹⁸O (2,255). The isotopologue-dependent
-difference can bias a fitted isotope ratio. A `logiso` fit logs one warning
-with the number of rows in its fit windows that use a `KCO` rule. For
-`KCN` ¹²C¹⁴N, the reversed log gf are **higher** than DR17 by a median of
-0.044 dex on 709 common lines.
-
-## Set a mixture
-
-`sme.isotopes` defaults to `None`. Assigning `IsotopeMixture()` starts from the
-AGSS09 Solar System number fractions. `set_ratios` takes linear number ratios
-relative to the specified pivot. This example reads the four-line VALD fixture
-from the repository root and inspects the first CN component.
+Run either example from the repository root. Both use
+`test/data/isotopes/ir-reversal.vald` and the PySME atmosphere grid
+`marcs2012.sav`. This two-line experiment takes both transitions in the
+9359.8–9360.4 Å interval, one from each carbon isotope. All other elements keep
+the Asplund et al. (2009, AGSS09) Solar System mixture. `set_ratios` takes the
+linear number ratio of the pivot to the named isotope.
 
 ```python
+import numpy as np
 from pysme.isotopes import IsotopeMixture
 from pysme.linelist.vald import ValdFile
 from pysme.sme import SME_Structure
+from pysme.synthesize import synthesize_spectrum
 
 sme = SME_Structure()
-sme.linelist = ValdFile("test/data/isotopes/short-all-unscaled.vald")
+sme.teff, sme.logg, sme.monh = 4500, 1.5, 0.0
+sme.atmo.source = "marcs2012.sav"
+sme["abund C"], sme["abund N"] = 9.0, 8.7
+lines = ValdFile("test/data/isotopes/ir-reversal.vald")
+wave = np.linspace(9359.8, 9360.4, 301)
+sme.linelist = lines[(lines.wlcent >= wave[0]) & (lines.wlcent <= wave[-1])]
+sme.wave, sme.wint = [wave], [wave.copy()]
 sme.isotopes = IsotopeMixture()
-sme.isotopes.set_ratios("C", pivot=12, ratios={13: 10})
-print(sme.linelist.isotope_label[0], sme.linelist.gf_basis[0])
-print(f"File log gf {sme.linelist.gflog[0]:.3f}, intrinsic {sme.atomic[0, 4]:.3f}")
-print(f"logiso C 12/13 = {sme['logiso C 12/13']:.3f}")
+
+flux = {}
+for ratio in (90, 10):
+    sme.isotopes.set_ratios("C", pivot=12, ratios={13: ratio})
+    synthesize_spectrum(sme)
+    flux[ratio] = sme.synth[0].copy()
+
+print(f"Maximum change in normalized flux = {np.max(abs(flux[10] - flux[90])):.6f}")
 ```
+
+Printed output
 
 ```text
-(12)C(14)N reference_scaled
-File log gf -1.137, intrinsic -1.131
-logiso C 12/13 = 1.000
+Maximum change in normalized flux = 0.016824
 ```
 
-## Fit a ratio
+## Fit carbon abundance and isotope ratio
 
-Include `logiso <El> <p>/<i>` in the parameter list passed to `solve`.
-The fitted value is $q = \log_{10}[N(p)/N(i)]$, in dex. For example,
-`["abund C", "logiso C 12/13"]` fits the total carbon abundance and the
-carbon isotope ratio together. Use one pivot per element. Include lines of
-both isotopes to constrain their ratio independently of the total abundance.
+This example synthesizes a noise-free spectrum with ¹²C/¹³C = 10, assigns
+equal pixel uncertainties and fits from a different starting mixture and
+abundance. It demonstrates the fitting interface. Using the same model to
+generate and fit the spectrum does not test its physical accuracy.
 
-After a fit, `sme.fitresults.isotope_ratio("logiso C 12/13")` returns the
-linear ratio $R=10^q$, its propagated uncertainty, and its correlation with
-the fitted elemental abundance (NaN if unavailable). The default propagates
-the fit uncertainty. Pass `formal=True` to use the unscaled covariance error
-from `formal_uncertainties`. Both use $\sigma_R = \ln(10) R\,\sigma_q$.
-Inspect `ratio_flags` under the parameter name. A single isotope family, an
-ill-conditioned Jacobian, or proximity to a fit bound can leave the symmetric
-ratio uncertainty undefined (NaN).
+```python
+import numpy as np
+from pysme.isotopes import IsotopeMixture
+from pysme.linelist.vald import ValdFile
+from pysme.sme import SME_Structure
+from pysme.solve import solve
+from pysme.synthesize import synthesize_spectrum
 
-## Line selection and scope
+sme = SME_Structure()
+sme.teff, sme.logg, sme.monh = 4500, 1.5, 0.0
+sme.atmo.source = "marcs2012.sav"
+sme["abund C"], sme["abund N"] = 9.0, 8.7
+lines = ValdFile("test/data/isotopes/ir-reversal.vald")
+wave = np.linspace(9359.8, 9360.4, 301)
+sme.linelist = lines[(lines.wlcent >= wave[0]) & (lines.wlcent <= wave[-1])]
+sme.wave, sme.wint = [wave], [wave.copy()]
+sme.accrt = 1e-10
+sme.isotopes = IsotopeMixture()
 
-Isotope synthesis and fitting require a PySME extension and SMElib with the
-isotopologue setter and state query. The native integration tests also use
-`GetIsotopologueDiagnostic`. With a mixture and labelled rows, synthesis
-retains the full input list for internal line preparation so a component can
-become strong as its fraction changes. In a 1,315-line window with a fixed
-501-point wavelength grid, repeat synthesis with the lines already loaded
-took 3.22 s with the AGSS09 mixture and 0.43 s with ordinary selection
-(medians of three runs). The cost depends on the line list and selection.
+sme.isotopes.set_ratios("C", pivot=12, ratios={13: 10})
+synthesize_spectrum(sme)
+sme.spec = [sme.synth[0].copy()]
+sme.uncs = [np.full(wave.size, 1e-4)]
+sme.mask = [np.ones(wave.size, dtype=int)]
+sme.cscale_flag = "none"
 
-The molecular treatment covers fully labelled, supported heteronuclear
-diatomics. Homonuclear molecules, polyatomic molecules and partially labelled
-components such as `(48)TiO` are outside its scope. Validation does not cover
-Li or Ba isotope analysis with NLTE, D/H, temperatures below 3000 K, or
-three-dimensional atmosphere effects.
+name = "logiso C 12/13"
+sme["abund C"], sme[name] = 8.98, 1.1
+solve(sme, ["abund C", "logiso C 12/13"])
+fit = sme.fitresults
+ratio, sigma, corr = fit.isotope_ratio(name, formal=True)
+print(f"A(C) = {sme['abund C']:.3f}, ratio = {ratio:.3f} +/- {sigma:.3f}")
+print(f"Formal error in log ratio = {fit.formal_uncertainties[1]:.5f} dex")
+print(f"Correlation = {corr:.3f}, flags = {fit.ratio_flags[name]}")
+```
+
+Printed output
+
+```text
+A(C) = 9.000, ratio = 10.000 +/- 0.191
+Formal error in log ratio = 0.00830 dex
+Correlation = -0.999, flags = []
+```
+
+## Read the results
+
+`logiso C 12/13` fits the base-10 log ratio *q* in dex. Use one pivot per
+element. `isotope_ratio(name)` returns the linear ratio {math}`R=10^q`, its
+propagated error and the correlation of *q* with the fitted abundance of that
+element (NaN if unavailable). The default error uses `fit_uncertainties`,
+scaled by the square root of reduced chi-square. With `formal=True` it uses
+the unscaled covariance errors in `formal_uncertainties`. In both cases
+{math}`\sigma_R=\ln(10)\,R\,\sigma_q`.
+
+| Entry in `ratio_flags[name]` | Meaning |
+| --- | --- |
+| `near-singular Jacobian` | The weighted derivatives cannot separate the fitted parameters reliably. |
+| `single isotope family` | Only one mass of the element occurs among the selected labels, its abundance is also free, and there is no selected unlabelled atomic line of that element to constrain the abundance. |
+| `at bound` | The ratio parameter reached an active fit bound. |
+| `within one difference step of bound` | The fitted log ratio lies within one finite-difference step of a bound. |
+| `abund C at bound` (or the corresponding element) | The fitted abundance of the ratio's own element reached an active bound. |
+
+A flag leaves the fitted value available and sets its symmetric uncertainty to
+NaN. An empty list can still accompany a strong abundance–ratio correlation,
+as in the example. A nitrogen abundance at its bound does not appear in the
+carbon-ratio flags. Inspect the other fitted parameters and their bounds.
+CN line strengths depend on both C and N, and CO on both C and O. Constrain
+both abundances with other lines where possible.
+
+## Messages you may see
+
+- **Unknown basis.** For example, `row 2 (CN 1, 9360.85712 A, (12)C(15)N): unknown gf basis: need an unscaled declaration or a verified positive reference weight`.
+  Synthesis checks supported components throughout the supplied list, even
+  outside the fit mask. Resolve their basis before synthesis.
+- **Unsupported label in a ratio fit.** The solver checks lines of the fitted
+  element whose centres fall on selected fit pixels. Even a background line
+  such as `(12)C(12)C` can stop a carbon fit with `homonuclear`. Keep the
+  line in the line list, and fit a different window or mask the pixels
+  affected by the blend, including its centre. A ratio that depends on those
+  pixels cannot be fitted with this line list; synthesis with a fixed mixture
+  still works.
+- **Synthesis warning.** For example, `Keeping original gf for unsupported isotope labels: homonuclear=1`.
+  Counts are grouped by reason. These lines contribute with their file gf and
+  parent mass and population, without responding to the isotope mixture.
+- **KCO warning.** A ratio fit reports how many lines on its selected pixels
+  used a `KCO` reversal rule. The recovered Kurucz strengths differ from the
+  APOGEE DR17 CO strengths by different amounts for each isotopologue.
+  [Measured offsets](../advance/isotope_gf.md)
+
+## Scope and limits
+
+`sme.isotopes` defaults to `None`. With a mixture, unlabelled lines keep
+their file strengths. The molecular treatment covers fully labelled, neutral
+heteronuclear diatomics with tabulated constants. Partial tags such as
+`(48)TiO`, homonuclear molecules and polyatomics lack this treatment.
+Isotope-specific NLTE (including Li and Ba), D/H, temperatures below 3000 K
+and 3D line asymmetries are outside the validation. Component wavelengths,
+strengths and completeness depend on the input line list.
+[Population model and validation](../advance/isotope_gf.md)

@@ -107,6 +107,13 @@ For more detailed information see [](abundance).
 
 :abund: The abundance object
 
+## Isotope mixture
+
+`sme.isotopes` defaults to `None`. Assign an instance of {py:class}`~pysme.isotopes.IsotopeMixture` to start with
+AGSS09 Solar System number fractions. Changing a ratio redistributes the
+total abundance of that element among its isotopes.
+[Setting a mixture](../fundamentals/isotopes.md)
+
 ## Linelist
 
 The sme structure does contain the whole linelist in the linelist property.
