@@ -8,6 +8,7 @@ Developer-facing guides and maintenance notes.
 
    release_process.md
    synthesis_engine.md
+   sph_tau_testing.md
    changelog.md
    changes
    old_docs.md
