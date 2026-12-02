@@ -2043,6 +2043,19 @@ class Synthesizer:
                 self.lfs_nlte,
                 line_index_map=line_index_map,
             )
+        # Ask SMElib rather than sme.nlte: coefficients can remain loaded from
+        # an earlier call, and requested NLTE can end up with none loaded.
+        if sme.continuum_scattering_mode == 2 and np.any(dll.GetNLTEflags()):
+            # SMElib applies mode 2 only while no departure coefficients are
+            # loaded; with any of them it silently uses the mode 0 source.
+            warnings.warn(
+                "continuum_scattering_mode = 2 has no effect while NLTE departure "
+                "coefficients are active: the Planck continuum source (mode 0) "
+                "is used for all lines and wavelengths. Turn NLTE off to use "
+                "mode 2.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         if defer_almax_to_main_dll:
             # Prepare the first requested segment exactly as synthesize_segment

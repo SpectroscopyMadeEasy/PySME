@@ -2,6 +2,7 @@
 # TODO implement synthesis tests
 from copy import deepcopy
 import os
+import warnings
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,6 +12,7 @@ from pysme.abund import Abund
 from pysme.atmosphere.krzfile import KrzFile
 from pysme.iliffe_vector import Iliffe_vector
 from pysme.linelist.linelist import LineList
+from pysme.nlte import NLTE
 from pysme.sme import SME_Structure as SME_Struct
 from pysme.synthesize import (
     Synthesizer,
@@ -1134,6 +1136,60 @@ def test_continuum_scattering_mode_two_runs_and_changes_blue_spectrum():
     assert np.all(np.isfinite(line_two))
     assert np.all(np.isfinite(cont_two))
     assert not np.allclose(line_two / cont_two, line_zero / cont_zero, rtol=1e-8, atol=0)
+
+
+MODE_TWO_IGNORED = "continuum_scattering_mode = 2 has no effect"
+
+
+def _synthesize_with_unit_departures(monkeypatch, mode):
+    """Run a real synthesis with departure coefficients b = 1 loaded for one line.
+
+    b = 1 is physically LTE, so any change in the result comes from SMElib's
+    NLTE code path. No departure-coefficient grid is needed.
+    """
+
+    def unit_departures(self, sme, dll, lfs_nlte, line_index_map=None):
+        dll.ResetDepartureCoefficients()
+        dll.InputDepartureCoefficients(np.ones((len(sme.atmo.temp), 2)), 0)
+        return sme
+
+    monkeypatch.setattr(NLTE, "update_coefficients", unit_departures)
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = mode
+    synth = Synthesizer()
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = synth.synthesize_spectrum(sme)
+    finally:
+        synth.get_dll().ResetDepartureCoefficients()
+    ignored = [w for w in caught if MODE_TWO_IGNORED in str(w.message)]
+    return np.asarray(out.sint[0]), ignored
+
+
+@skipif_smelib
+def test_mode_two_with_nlte_warns_that_it_is_ignored(monkeypatch):
+    with_two, warned_two = _synthesize_with_unit_departures(monkeypatch, 2)
+    with_zero, warned_zero = _synthesize_with_unit_departures(monkeypatch, 0)
+    _, warned_one = _synthesize_with_unit_departures(monkeypatch, 1)
+
+    # The limitation the warning describes: mode 2 gives the mode 0 result.
+    assert np.array_equal(with_two, with_zero)
+    assert len(warned_two) == 1
+    assert issubclass(warned_two[0].category, UserWarning)
+    assert not warned_zero
+    assert not warned_one
+
+
+@skipif_smelib
+def test_mode_two_in_lte_does_not_warn():
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = 2
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        Synthesizer().synthesize_spectrum(sme)
+
+    assert not [w for w in caught if MODE_TWO_IGNORED in str(w.message)]
 
 
 def test_mode_two_reports_clear_error_for_old_smelib(monkeypatch):

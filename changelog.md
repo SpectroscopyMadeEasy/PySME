@@ -145,6 +145,16 @@ defaults in the next major version.
 
 ### Fixed
 
+- `solve(..., derived_param=...)` with an abundance key: a derived He abundance
+  was shifted by `-monh` (at `monh = -2`, requesting `A(He) = 10.93` gave
+  12.93), so results with a derived He and nonzero `monh` were wrong. The log
+  line added `monh` twice to derived values, which hid the He error. For
+  elements heavier than He, with the default `H=12` abundance type, only the
+  logged value was wrong. The `FutureWarning`
+  raised by these assignments is gone.
+- With NLTE departure coefficients loaded, `continuum_scattering_mode = 2` gives
+  the mode `0` result. PySME now emits a `UserWarning` in that case. The spectra
+  are unchanged.
 - Converting a downloaded IDL `.sav` atmosphere grid no longer writes a cache
   that PySME 1.2.x cannot read (`Invalid SIGNATURE: b'PK'`). A grid already
   converted by 1.3.0rc1 to rc3 stays unreadable for 1.2.x until its cached file

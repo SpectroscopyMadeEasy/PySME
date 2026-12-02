@@ -19,6 +19,10 @@ older continuum-only scattering approximation, is deprecated. The Boolean
 `continuum_scattering_source` name is retained only as an alias: `False`
 selects mode `0`, while `True` selects deprecated mode `1` and warns.
 
+Mode `2` works only in LTE. While NLTE departure coefficients are loaded, even
+for a single element, SMElib uses the mode `0` Planck source for all lines and
+wavelengths, and PySME emits a `UserWarning`.
+
 ## How to enable dynamical mu-spacing
 
 By default, PySME uses the `mu` values you set on `sme.mu` (or the class
