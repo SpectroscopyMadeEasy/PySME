@@ -78,6 +78,43 @@ def test_real_sample_interpolation_h_he(sample_grid, point):
     assert_standard_h_he(atmosphere, f"{grid.source}: interpolation", 10.927363695)
 
 
+def stored_abundance(grid, teff, logg, monh, index):
+    """log eps of one element, directly from the linear H fraction of the record"""
+    raw = grid.view(np.ndarray)
+    row = np.flatnonzero(
+        (raw["teff"] == teff) & (raw["logg"] == logg) & (raw["monh"] == monh)
+    )[0]
+    return float(raw["abund"][row, index] - np.log10(raw["abund"][row, 0]) + 12)
+
+
+@pytest.mark.parametrize("point", REFERENCE_POINTS)
+def test_real_sample_grid_record_metals(sample_grid, point):
+    """The stored composition already contains [M/H]; it must not be added again"""
+    grid, _ = sample_grid
+    atmosphere = grid.get(*point)
+    solar = next(p for p in REFERENCE_POINTS if p[2] == 0)
+    for element, index in (("Mg", 11), ("Fe", 25)):
+        expected = stored_abundance(grid, *point, index)
+        reference = stored_abundance(grid, *solar, index)
+        assert atmosphere.abund.A[element] == pytest.approx(expected, abs=2e-5)
+        assert atmosphere.abund.xm[element] == pytest.approx(
+            expected - reference - point[2], abs=2e-5
+        )
+
+
+@pytest.mark.parametrize("point", INTERPOLATION_POINTS)
+@pytest.mark.filterwarnings("ignore:Covariance of the parameters could not be estimated")
+def test_real_sample_interpolation_metals(sample_grid, point):
+    grid, _ = sample_grid
+    interpolator = AtmosphereInterpolator(depth="RHOX", interp="RHOX", lfs_atmo=object())
+    atmosphere = interpolator.interp_atmo_grid(grid, *point)
+    monh = point[2]
+    # Fe follows [M/H]; the standard MARCS models enhance Mg when metal-poor.
+    assert atmosphere.abund.xm["Fe"] == pytest.approx(0.0, abs=0.02)
+    assert atmosphere.abund.xh["Fe"] == pytest.approx(monh, abs=0.02)
+    assert -0.02 <= atmosphere.abund.xm["Mg"] <= 0.42
+
+
 def assert_sme_roundtrip(atmosphere, path, context):
     expected = atmosphere.abund(type="H=12")["He"]
     cloned = copy(atmosphere.abund)
