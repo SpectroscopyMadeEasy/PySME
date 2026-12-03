@@ -78,12 +78,12 @@ if __name__ == "__main__":
     try:
         # Calculate stellar age based on abundances
         solar = Abund.solar()
-        y, mg = sme.abund["Y"], sme.abund["Mg"]
+        y, mg = sme.abund.A["Y"], sme.abund.A["Mg"]
         sy, smg = (
             sme.fitresults.punc["Y abund"],
             sme.fitresults.punc["Mg abund"],
         )
-        x = y - mg - (solar["Y"] - solar["Mg"])
+        x = y - mg - (solar.A["Y"] - solar.A["Mg"])
         sx = np.sqrt(sy ** 2 + smg ** 2)
 
         # Values from paper

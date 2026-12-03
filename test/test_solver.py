@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import logging
+import warnings
 from os.path import dirname
 
 import numpy as np
@@ -167,6 +169,52 @@ def test_solver_derived_abundance_uses_effective_scale_for_capitalized_key(monke
 
     assert captured["effective_ti"] == pytest.approx(4.25)
     assert captured["pattern_ti"] == pytest.approx(4.25 - sme.monh)
+
+
+@pytest.mark.parametrize("element, target", [("Ca", 4.50), ("He", 10.93)])
+def test_solver_derived_abundance_is_the_final_abundance(
+    monkeypatch, caplog, tmp_path, element, target
+):
+    """derived_param returns A(X): He is not shifted by [M/H], Ca is."""
+    sme = SME_Struct()
+    sme.monh = -2.0
+    sme.abund = Abund(monh=sme.monh, pattern="asplund2021")
+    solver = SME_Solver()
+    solver.parameter_names = ["monh"]
+    solver.derived_param = {f"abund {element}": lambda s: target}
+    solver.progressbar = _DummyProgressBar()
+    solver.progressbar_jacobian = _DummyProgressBar()
+
+    captured = {}
+
+    def fake_synthesize_spectrum(local_sme, **_kwargs):
+        captured["A"] = local_sme.abund.get_A(element)
+        raise RuntimeError("stop after assignment")
+
+    monkeypatch.setattr(
+        solver.synthesizer, "synthesize_spectrum", fake_synthesize_spectrum
+    )
+
+    with caplog.at_level(logging.INFO, logger="pysme.solve"):
+        with warnings.catch_warnings():
+            # PySME's own code must not use the ambiguous abundance setter.
+            warnings.filterwarnings("error", message="Direct abundance assignment")
+            with pytest.raises(RuntimeError, match="stop after assignment"):
+                solver._residuals(
+                    np.array([sme.monh]),
+                    sme,
+                    spec=np.array([[0.0]]),
+                    uncs=np.array([[1.0]]),
+                    mask=np.array([True]),
+                    segments=[0],
+                )
+
+    assert captured["A"] == pytest.approx(target)
+    assert f"abund {element}(derived)={target:.4f}" in caplog.text
+
+    path = str(tmp_path / "derived.sme")
+    sme.save(path)
+    assert SME_Struct.load(path).abund.get_A(element) == pytest.approx(target)
 
 
 def test_prepared_synthesis_is_limited_to_stable_abundance_only_state():

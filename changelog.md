@@ -19,6 +19,20 @@ PySME 1.3 is the last release series that supports Python 3.10.
   no longer read back, among them astropy `Time`, `SpectralCoord` and objects of
   other custom types. Such a file is refused with a message naming the type.
 
+### Opt-in features (off by default)
+
+These change results or add calculations, so they are off by default and the
+default behaviour of this version does not change. The dynamical mu-spacing and
+the safer NLTE interpolation are meant to become defaults in the next major
+version; for the spherical transfer on optical depth this is not decided.
+
+| Feature | Switch |
+| --- | --- |
+| Dynamical mu-spacing for spherical atmospheres (core rays and grazing rays placed from the atmosphere's depth grid) | `sme.mu_dynamic = True`, number of rays in `sme.nmu_dyn` (default `[15, 15]`) |
+| Spherical radiative transfer on the optical-depth scale (needs SMElib 6.13.25) | `sme.atmo.geom = "SPH"` together with `sme.atmo.depth = "TAU"` |
+| Safer NLTE grid interpolation: no extrapolation in the stellar parameters, log b along depth, and filling of grid nodes that were not computed (LTE where they cannot be filled) | `sme.nlte.safe_interpolation = True` |
+| Coherent continuum scattering together with NLTE (needs SMElib 6.13.25). An unusable departure coefficient or a non-positive thermal opacity stops the synthesis with an error | `sme.continuum_scattering_mode = 2` together with `sme.nlte.safe_interpolation = True` |
+
 ### Changed
 
 - `sme.citation()` now lists the code papers first, newest first, followed by
@@ -26,7 +40,7 @@ PySME 1.3 is the last release series that supports Python 3.10.
   output is no longer sorted by author. Loading a saved structure that holds the
   old default code references replaces them with the new ones; edited
   `citation_info` text is kept.
-- Updated the bundled SMElib to v6.13.24 (via v6.13.21 to v6.13.23).
+- Updated the bundled SMElib to v6.13.25 (via v6.13.21 to v6.13.24).
   Hydrogen lines now come from Paul Barklem's HLINOP/HLINPROF code (SMElib
   submodule `smelib/external/hlinop`; clone PySME with `--recursive`), with
   the broadening mechanisms convolved instead of added. Default spectra change
@@ -53,6 +67,16 @@ PySME 1.3 is the last release series that supports Python 3.10.
   now returns an error instead of silently omitting the opacity or crashing.
   The atomic weights of Yb (170.040 -> 173.040) and Pa (230.040 -> 231.036)
   are corrected, which slightly narrows their lines.
+- SMElib v6.13.25 corrects the first ionization energy of Nb to 6.759 eV (NIST:
+  6.75885 eV; it was 6.879 eV). Abundances derived from Nb I lines rise by
+  roughly 0.1-0.15 dex for 4500-6500 K; Nb II lines are barely affected.
+  The contribution functions of rays that turn inside a spherical atmosphere
+  (grazing rays) change: layers below the turning point now get zero, with the
+  same total on the layers above; spectra and continua are bitwise identical.
+  With a non-default hydrogen option, the hydrogen continuum opacity is no
+  longer counted twice in a narrow interval (0.01-0.065 A) at each series limit
+  n = 1-8. Some calls that used to succeed with wrong or out-of-date input now
+  return an error; see the SMElib changelog.
 - PySME passes the wavelength medium of the line list (`sme.linelist.medium`)
   to SMElib, so that the hydrogen lines and the continuous opacities use the
   same medium; line lists without a medium are taken as air, as for VALD. The
@@ -61,7 +85,7 @@ PySME 1.3 is the last release series that supports Python 3.10.
 - The line-information caches (CDR/ALMAX) include the hydrogen-line settings
   in their key; caches written by earlier versions are recomputed.
 - The fallback download of SMElib (used only when the bundled library is
-  missing) takes the release that matches the `smelib` submodule (v6.13.24)
+  missing) takes the release that matches the `smelib` submodule (v6.13.25)
   from the SpectroscopyMadeEasy/SMElib repository, instead of the latest
   release.
 - Test references: the H alpha regression data and the solar and Arcturus
@@ -81,6 +105,11 @@ PySME 1.3 is the last release series that supports Python 3.10.
 
 ### Added
 
+- Spherical radiative transfer on the optical-depth scale: set
+  `sme.atmo.geom = "SPH"` and `sme.atmo.depth = "TAU"`. It needs an SMElib that
+  provides `InputModelEx`, and no default changes. Earlier versions, including
+  1.3.0rc4, accepted this combination without an error but gave wrong spectra,
+  because SMElib treats a `SPH` model as given on the RHOX scale.
 - Native Windows x64 wheels (Python 3.12), built and tested in CI and attached
   to GitHub releases. They are not published to PyPI. On Windows, PySME sets the
   C runtime's `LC_CTYPE` to UTF-8 before SMElib opens files, so paths with
@@ -96,28 +125,86 @@ PySME 1.3 is the last release series that supports Python 3.10.
   line-information cache key.
 - Added `h_line_profile` (`"convolved"`, default, or `"legacy"`) for the
   hydrogen line profiles.
-- Added `h_occupation` (off by default) for the occupation probabilities of
-  H I levels (Hummer & Mihalas 1988): hydrogen lines weakened by the
-  occupation probability of the upper level, cut at the series limit, and the
-  dissolved-level (pseudo-continuum) absorption added to the continuum; and
-  `h_occupation_neutral_scale` (default 0, i.e. charged perturbers only) for
-  the neutral-perturber term.
 - Added `continuum_scattering_mode` with values `0` (Planck source), `1`
   (deprecated continuum-only scattering), and `2` (line-inclusive scattering).
+- After a fit with free abundances, the log gives for each of them also A(X) and
+  [X/M]; the values in `sme.fitresults`, which exclude [M/H], are unchanged.
 - Added a manually dispatched wheel-build path that uploads artifacts for
   validation without publishing to PyPI or creating a GitHub release.
+- Added opt-in dynamical mu-spacing for spherical atmospheres
+  (`sme.mu_dynamic`, `sme.nmu_dyn`), recomputing grazing-ray limb angles from
+  the atmosphere's own depth grid at each synthesis call instead of a fixed
+  external mu grid. This removes `logg`-dependent $\chi^2$ discontinuities
+  seen with a static mu grid, most noticeably along the red giant branch
+  where atmospheric extent varies strongly with surface gravity. The default
+  `sme.nmu_dyn = [15, 15]` keeps normalized spectra within about 0.1% of a
+  converged calculation across the red giant branch. The total
+  ray count in `sme.nmu_dyn` is checked against SMElib's limit of 77, and the
+  number of grazing rays against the `ndep - 2` usable depth intervals.
 
 ### Deprecated
 
 - Deprecated `h_stark_convolution`; it has no effect, since SMElib v6.13.22
   convolves the Stark profiles of all hydrogen lines computed with HLINOP.
   Setting it to `"convolution"` logs a warning.
+- `sme.abund["X"]` and `sme["abund X"]`, reading and writing, are to be retired
+  in favor of `sme.abund.A`, `.xh` and `.xm` (or `.pattern`): they read A(X)
+  including [M/H] but write the value without it. From PySME 1.4.0 they will
+  emit a `FutureWarning`, and they will not become errors before 1.6.0. Fit
+  parameter names such as `"abund Ca"` stay.
 - Deprecated `continuum_scattering_source` in favor of
   `continuum_scattering_mode`, and deprecated continuum-scattering mode `1` in
   favor of mode `2`.
 
 ### Fixed
 
+- The abundances of atmospheres taken from a grid (`sme.atmo.abund`) counted
+  [M/H] twice, since the grids store the composition of each model with [M/H]
+  already applied: at [M/H] = -1, A(Fe) of a MARCS model read 5.45 instead of
+  6.45. [X/M] was zero for every grid model; [X/H] and [X/M] now refer to the
+  [M/H] = 0 composition of the grid. Synthetic spectra and fits are unchanged,
+  because they use `sme.abund`. An atmosphere embedded in a file saved earlier
+  keeps the old values; an atmosphere from a grid is recomputed at the next
+  synthesis. Reported by Jess Kocher.
+- Central depths of hydrogen lines (the `central_depth` column used by the
+  `cdr` line selection) were wrong, for example 0.92 instead of 0.63 for H beta
+  in a 4500 K giant; fixed in SMElib 6.13.25. With the default `almax` line
+  selection the spectra are unchanged.
+- `solve(..., derived_param=...)` with an abundance key: a derived He abundance
+  was shifted by `-monh` (at `monh = -2`, requesting `A(He) = 10.93` gave
+  12.93), so results with a derived He and nonzero `monh` were wrong. The log
+  line added `monh` twice to derived values, which hid the He error. For
+  elements heavier than He, with the default `H=12` abundance type, only the
+  logged value was wrong. The `FutureWarning`
+  raised by these assignments is gone.
+- With NLTE departure coefficients loaded, `continuum_scattering_mode = 2` gave
+  the mode `0` result without a message. It now works together with the safer
+  NLTE interpolation (see above); without that switch the spectra are unchanged
+  and PySME emits a `UserWarning`.
+- Fitting the wavelength of a line (`linelist n wlcent`) gave wrong results
+  without a message, also for isolated lines: the finite-difference step was
+  0.2 A, wider than the line, and the default step tolerance, which is relative
+  to the wavelength itself (1e-6 is 5.5 mA at 5500 A), could end the fit early.
+  The step is now 0.001 A, and a fit that includes a line wavelength uses an
+  `xtol` of at most 1e-8.
+- The synthesis now accepts a line list that is not in wavelength order. It
+  sorts the lines for SMElib and keeps the row order of `sme.linelist`, so a
+  fitted line can move past its neighbours. Before, this stopped with "Line
+  list is not sorted in wavelength ascending order". `update_almax` and
+  `update_cdr` do the same.
+- `passLineList=False` with `updateLineList` now raises a `ValueError` if the
+  new wavelengths change the order of the lines SMElib already holds. SMElib
+  accepted this and could drop other lines from the spectrum without a message.
+  Pass the whole line list again.
+- Updating single lines of a loaded line list
+  (`synthesize_spectrum(..., passLineList=False, updateLineList=[...])` or
+  `SME_DLL.UpdateLineList`) now works for any line of the list. The line
+  indices were cut to 16 bits: a change to a line at index 65536 or above was
+  ignored without an error, indices 32768 to 65535 were refused, and so were
+  more than 32767 lines at a time. PySME now passes 32-bit indices to SMElib's
+  new `UpdateLineList32`, so building PySME needs an SMElib newer than
+  v6.13.24. Fitting line parameters with `solve` always sends the whole line
+  list and was not affected.
 - Converting a downloaded IDL `.sav` atmosphere grid no longer writes a cache
   that PySME 1.2.x cannot read (`Invalid SIGNATURE: b'PK'`). A grid already
   converted by 1.3.0rc1 to rc3 stays unreadable for 1.2.x until its cached file
@@ -146,11 +233,45 @@ PySME 1.3 is the last release series that supports Python 3.10.
   since the calculation does not use it. Files saved earlier keep the citation
   text stored in them.
 - Fix NLTE grid interpolation at and near grid edges (#39). Below the lowest
-  node the coefficients were taken from the highest node; above the highest
-  node they were held at the edge value instead of extrapolated; on
-  non-uniform axes the bracketing node could be missing from the cache, so
-  values inside the grid were extrapolated. Results at interior points with
-  both bracketing nodes cached are unchanged. Added regression tests.
+  node the coefficients were taken from the highest node, and on non-uniform
+  axes the bracketing node could be missing from the cache, so values inside
+  the grid were extrapolated. Results at interior points with both bracketing
+  nodes cached are unchanged by this fix. Added regression tests.
+- New option `sme.nlte.safe_interpolation`, off by default so that results do not
+  change (the interpolation is then as in 1.3.0rc4); it is meant to become the
+  default in the next major version. With `sme.nlte.safe_interpolation = True`:
+    - Departure coefficients are not extrapolated in `teff`, `logg`, `monh` or
+      the relative abundance. Outside the grid of an element, that element is
+      computed in LTE with a warning, and `sme.nlte.strict = True` raises an
+      error instead. It stays in `sme.nlte`, so NLTE returns when the grid
+      covers the parameters again. 1.2 held the value of the highest node above
+      the grid, and 1.3.0rc1 to rc4 extrapolate linearly; either can use
+      coefficients the grid does not provide, and the extrapolation can make
+      them negative.
+    - Along depth, the logarithm of the departure coefficients is interpolated
+      linearly, and the edge value is used outside the depth range of a grid
+      model. The cubic spline through the coefficients themselves can return
+      negative values, also inside the grid (seen for Fe in cool giants).
+    - NLTE grids store `b = 1` at every level and depth, or no record at all,
+      for nodes where no model was computed (29 to 40 % of the nodes). PySME 1.2
+      and 1.3.0rc1 to rc4 interpolate with these values as if they were data,
+      which pulls the coefficients towards LTE in proportion to the
+      interpolation weight, without a message, while the lines stay flagged as
+      NLTE. Such nodes are detected (a node whose coefficients are all exactly 1
+      counts as not computed). A missing node with at most 2 missing in a row
+      along `teff` or `logg` (`monh` only if neither works) is filled from the
+      computed nodes on both sides, by linear interpolation of log b; if both
+      directions work, the one with fewer missing nodes is used, and the mean of
+      the two if equal. A cell that depends on a node that cannot be filled (3 or
+      more missing in a row, or no computed neighbour on one side) is treated as
+      outside the grid: LTE with a warning, or an error with
+      `sme.nlte.strict = True`.
+  Results with the option on differ from those with it off for stars near a grid
+  edge or whose interpolation cell contains a node that was not computed (for
+  the Ca example at [M/H] = 0, log g 3.5, 7000 K the coefficients differ by up
+  to 1 dex), and slightly everywhere in NLTE spectra because of the depth
+  interpolation. With the option off the results are identical to 1.3.0rc4 (checked
+  on the Ca grid at 125 points, bitwise). Added tests.
 - Guard against silently re-interpolating a populated grid atmosphere when an
   absolute abundance pattern changes `sme.monh`; PySME records the
   interpolation metallicity and freezes the existing structure when the

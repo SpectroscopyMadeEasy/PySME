@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 # SMElib release built into this PySME version (the tag of the smelib
 # submodule); also downloaded when the bundled library is missing.
-SMELIB_RELEASE = "v6.13.24"
+SMELIB_RELEASE = "v6.13.25"
 
 # Python 3.8+ removes a DLL search directory when the returned handle is
 # destroyed.  Retain Windows handles for the lifetime of this module.

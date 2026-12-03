@@ -2,6 +2,7 @@
 # TODO implement synthesis tests
 from copy import deepcopy
 import os
+import warnings
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,6 +12,7 @@ from pysme.abund import Abund
 from pysme.atmosphere.krzfile import KrzFile
 from pysme.iliffe_vector import Iliffe_vector
 from pysme.linelist.linelist import LineList
+from pysme.nlte import NLTE
 from pysme.sme import SME_Structure as SME_Struct
 from pysme.synthesize import (
     Synthesizer,
@@ -234,6 +236,9 @@ class _DummyDLL:
         if flags.shape != (self._nlines,):
             raise ValueError("test NLTE flags do not match retained lines")
         return flags
+
+    def ResetDepartureCoefficients(self):
+        self.nlte_flags = None
 
 
 def _minimal_sme():
@@ -1134,6 +1139,202 @@ def test_continuum_scattering_mode_two_runs_and_changes_blue_spectrum():
     assert np.all(np.isfinite(line_two))
     assert np.all(np.isfinite(cont_two))
     assert not np.allclose(line_two / cont_two, line_zero / cont_zero, rtol=1e-8, atol=0)
+
+
+MODE_TWO_IGNORED = "continuum_scattering_mode = 2 has no effect"
+MODE_TWO_NEEDS_SAFE = r"sme\.nlte\.safe_interpolation = True"
+
+
+def _inject_departures(monkeypatch, coefficient_values):
+    def load(self, sme, dll, lfs_nlte, line_index_map=None):
+        dll.ResetDepartureCoefficients()
+        values = coefficient_values(self.safe_interpolation)
+        if values is not None:
+            b = np.broadcast_to(values, (len(sme.atmo.temp), 2)).copy()
+            dll.InputDepartureCoefficients(b, 0)
+        return sme
+
+    monkeypatch.setattr(NLTE, "update_coefficients", load)
+
+
+def _intensities(result):
+    return result.wint[0], result.sint[0], result.cint[0]
+
+
+@skipif_smelib
+@pytest.mark.parametrize("mode", [0, 2])
+@pytest.mark.parametrize("separate_almax", [False, True], ids=["deferred", "separate"])
+def test_model_reinput_without_passing_nlte_retains_departures(
+    monkeypatch, mode, separate_almax,
+):
+    loads = []
+
+    def coefficients(safe):
+        loads.append(safe)
+        return 0.85, 1.15
+
+    _inject_departures(monkeypatch, coefficients)
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = mode
+    sme.nlte.safe_interpolation = True
+    sme.line_select_recompute = "always"
+    synth = Synthesizer()
+    dll = synth.get_dll()
+
+    try:
+        first = tuple(a.copy() for a in _intensities(synth.synthesize_spectrum(sme)))
+        resident = dll.GetDepartureCoefficients(0).copy()
+        if separate_almax:
+            # Standalone preselection leaves its own line list resident, so only
+            # the coefficients are checked: they must not be dropped.
+            synth.update_almax(sme, parallel=False, chunk_size=1)
+            assert np.any(dll.GetNLTEflags())
+            np.testing.assert_array_equal(dll.GetDepartureCoefficients(0), resident)
+            return
+        result = synth.synthesize_spectrum(
+            sme, passLineList=False, passAtmosphere=True, passNLTE=False,
+        )
+        assert loads == [True]
+        np.testing.assert_array_equal(dll.GetNLTEflags(), [True, False])
+        np.testing.assert_array_equal(dll.GetDepartureCoefficients(0), resident)
+        for before, after in zip(first, _intensities(result)):
+            np.testing.assert_array_equal(before, after)
+    finally:
+        dll.ResetDepartureCoefficients()
+
+
+@skipif_smelib
+def test_mode_two_nlte_safe_off_uses_mode_zero_for_every_segment(monkeypatch):
+    _inject_departures(monkeypatch, lambda safe: (0.85, 1.15))
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.wran = [[3650.0, 3710.0], [3710.0, 3750.0]]
+    sme.wint = [np.linspace(*bounds, 41) for bounds in sme.wran]
+    two = deepcopy(sme)
+    two.continuum_scattering_mode = 2
+
+    with pytest.warns(UserWarning, match=MODE_TWO_NEEDS_SAFE) as caught:
+        Synthesizer().synthesize_spectrum(two)
+
+    assert len(caught) == 1
+    assert two.continuum_scattering_mode == 2
+    Synthesizer().synthesize_spectrum(sme)
+    for key in ("wint", "sint", "cint"):
+        for left, right in zip(two[key], sme[key]):
+            np.testing.assert_array_equal(left, right)
+
+
+@skipif_smelib
+def test_mode_two_nlte_unit_departures_equal_lte(monkeypatch):
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    synth = Synthesizer()
+    lte = _intensities(synth.synthesize_spectrum(deepcopy(sme)))
+    _inject_departures(monkeypatch, lambda safe: (1.0, 1.0))
+    nlte = _intensities(synth.synthesize_spectrum(sme))
+
+    assert np.any(synth.get_dll().GetNLTEflags())
+    np.testing.assert_array_equal(nlte[0], lte[0])
+    np.testing.assert_allclose(nlte[1], lte[1], rtol=1e-12, atol=0)
+    np.testing.assert_array_equal(nlte[2], lte[2])
+
+
+@skipif_smelib
+def test_mode_two_safe_toggle_reloads_resident_legacy_departures(monkeypatch):
+    calls = []
+
+    def coefficients(safe):
+        calls.append(safe)
+        return (1.0, 1.0) if safe else (-1.0, 1.0)
+
+    _inject_departures(monkeypatch, coefficients)
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.line_select_method = "internal"
+    sme.continuum_scattering_mode = 2
+    with pytest.warns(UserWarning, match=MODE_TWO_NEEDS_SAFE):
+        Synthesizer().synthesize_spectrum(sme)
+
+    sme.nlte.safe_interpolation = True
+    synth = Synthesizer()
+    result = synth.synthesize_spectrum(
+        sme, passLineList=False, passAtmosphere=False, passNLTE=False
+    )
+
+    assert calls == [False, True]
+    assert np.any(synth.get_dll().GetNLTEflags())
+    assert np.isfinite(result.sint[0]).all()
+
+
+@skipif_smelib
+@pytest.mark.parametrize(
+    ("values", "quantity"),
+    [((-1.0, 1.0), "departure coefficient"), ((1.0, 1e12), "thermal opacity")],
+)
+def test_mode_two_safe_invalid_nlte_raises_and_recovers(monkeypatch, values, quantity):
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    if quantity == "thermal opacity":
+        sme.linelist = LineList()
+        sme.linelist.add("Fe 1", 16000.0, 0.9582, -1.0, 7.19, -6.22, 239.249)
+        sme.wran = [[15990.0, 16010.0]]
+        sme.wint = [np.linspace(15990.0, 16010.0, 41)]
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    synth = Synthesizer()
+    expected = _intensities(synth.synthesize_spectrum(deepcopy(sme)))
+
+    _inject_departures(monkeypatch, lambda safe: values)
+    with pytest.raises(RuntimeError) as caught:
+        synth.synthesize_spectrum(sme)
+    message = str(caught.value)
+    for part in (quantity, "depth", "continuum_scattering_mode = 0"):
+        assert part in message
+    assert sme.sint is None
+
+    _inject_departures(monkeypatch, lambda safe: None)
+    for left, right in zip(_intensities(synth.synthesize_spectrum(sme)), expected):
+        np.testing.assert_array_equal(left, right)
+
+
+@skipif_smelib
+def test_mode_two_invalid_nlte_propagates_from_solve(monkeypatch):
+    from pysme.solve import solve
+
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.specific_intensities_only = False
+    sme.line_select_method = "internal"
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    sme.wave = sme.wint
+    sme.spec = [np.ones(len(sme.wave[0]))]
+    _inject_departures(monkeypatch, lambda safe: (-1.0, 1.0))
+
+    with pytest.raises(RuntimeError, match="departure coefficient"):
+        solve(sme, ["teff"])
+
+
+@skipif_smelib
+def test_mode_two_nlte_without_native_capability_warns(monkeypatch):
+    from pysme.sme_synth import SME_DLL
+
+    monkeypatch.setattr(SME_DLL, "GetContinuumScatteringCapabilities", lambda self: "LTE")
+    _inject_departures(monkeypatch, lambda safe: (1.0, 1.0))
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    with pytest.warns(UserWarning, match=MODE_TWO_IGNORED) as caught:
+        Synthesizer().synthesize_spectrum(sme)
+    assert len(caught) == 1
+
+
+@skipif_smelib
+def test_mode_two_in_lte_does_not_warn():
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = 2
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        Synthesizer().synthesize_spectrum(sme)
+
+    assert not [w for w in caught if MODE_TWO_IGNORED in str(w.message)]
 
 
 def test_mode_two_reports_clear_error_for_old_smelib(monkeypatch):

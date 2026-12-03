@@ -63,13 +63,21 @@ def make_grid(fmt="sme"):
 
 @pytest.mark.parametrize("fmt", ["sme", "sme_legacy", "kurucz", "H=12"])
 def test_grid_record_honors_format(fmt):
-    pattern = Abund(pattern="grevesse2007", monh=0)(raw=True)
+    solar = Abund(pattern="grevesse2007", monh=0)(raw=True)
+    # A grid stores the composition of each model: the metals of the [M/H] = -2
+    # record are already scaled, and Mg is enhanced by 0.4 dex.
+    poor = solar.copy()
+    poor[2:] -= 2
+    poor[11] += 0.4
     grid = make_grid(fmt)
-    grid["abund"] = Abund.totype(pattern, fmt, raw=True)
-    expected = pattern.copy()
-    expected[2:] -= 2
-    np.testing.assert_allclose(grid[0].abund(raw=True), expected, atol=2e-6)
-    np.testing.assert_allclose(grid[:1].abund(raw=True), expected, atol=2e-6)
+    grid["abund"][0] = Abund.totype(poor, fmt, raw=True)
+    grid["abund"][1] = Abund.totype(solar, fmt, raw=True)
+    for record in (grid[0], grid[:1], grid[grid.monh < 0]):
+        np.testing.assert_allclose(record.abund(raw=True), poor, atol=2e-5)
+        assert record.abund.monh == -2
+        assert record.abund.xm["Mg"] == pytest.approx(0.4, abs=2e-5)
+        assert record.abund.xm["Fe"] == pytest.approx(0.0, abs=2e-5)
+        assert record.abund.xh["Fe"] == pytest.approx(-2.0, abs=2e-5)
     assert grid.ndep == 3
 
 

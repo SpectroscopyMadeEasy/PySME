@@ -118,6 +118,8 @@ __cache__/**
 /*.html
 /*.npz
 *.sme
+# a file written by an earlier release, read by test/test_abund_contract.py
+!test/data/abund_pysme_1.2.1.sme
 *.svg
 *.dat
 *.inp
