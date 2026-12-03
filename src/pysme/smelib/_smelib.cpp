@@ -35,13 +35,11 @@ static const char *legacy_model_input_capabilities =
 static void *lookup_optional_smelib_symbol(const char *name)
 {
 #ifdef _WIN32
-    HMODULE module = NULL;
-    LPCSTR address = reinterpret_cast<LPCSTR>(
-        reinterpret_cast<const void *>(&InputModel));
-    if (!GetModuleHandleExA(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            address, &module))
+    /* &InputModel is the address of an import stub inside this extension, so
+     * it does not identify the SME library: ask for the library, which is
+     * loaded because this extension links against it, by its name. */
+    HMODULE module = GetModuleHandleA("libsme-5.dll");
+    if (module == NULL)
         return NULL;
     return reinterpret_cast<void *>(GetProcAddress(module, name));
 #else
