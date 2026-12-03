@@ -115,6 +115,21 @@ sme.nlte.safe_interpolation = True  # only needed with NLTE
 
 [How to include coherent scattering](../advance/how-to.md#how-to-include-coherent-continuum-scattering-in-the-continuum-source)
 
+## Setting abundances
+
+Read and write abundances through `A` (as used in the synthesis), `xh` ([X/H])
+and `xm` ([X/M]):
+
+```python
+sme.abund.A["Ca"] = 4.71
+sme.abund.xm["Mg"] = 0.40
+```
+
+The older forms `sme.abund["X"]` and `sme["abund X"]` will emit a warning from
+PySME 1.4.0.
+
+[How to set abundances](../fundamentals/abund.md)
+
 ## Hydrogen line profiles
 
 Hydrogen lines now come from Paul Barklem's HLINOP code with the broadening

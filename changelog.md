@@ -127,6 +127,8 @@ version; for the spherical transfer on optical depth this is not decided.
   hydrogen line profiles.
 - Added `continuum_scattering_mode` with values `0` (Planck source), `1`
   (deprecated continuum-only scattering), and `2` (line-inclusive scattering).
+- After a fit with free abundances, the log gives for each of them also A(X) and
+  [X/M]; the values in `sme.fitresults`, which exclude [M/H], are unchanged.
 - Added a manually dispatched wheel-build path that uploads artifacts for
   validation without publishing to PyPI or creating a GitHub release.
 - Added opt-in dynamical mu-spacing for spherical atmospheres
@@ -145,6 +147,11 @@ version; for the spherical transfer on optical depth this is not decided.
 - Deprecated `h_stark_convolution`; it has no effect, since SMElib v6.13.22
   convolves the Stark profiles of all hydrogen lines computed with HLINOP.
   Setting it to `"convolution"` logs a warning.
+- `sme.abund["X"]` and `sme["abund X"]`, reading and writing, are to be retired
+  in favor of `sme.abund.A`, `.xh` and `.xm` (or `.pattern`): they read A(X)
+  including [M/H] but write the value without it. From PySME 1.4.0 they will
+  emit a `FutureWarning`, and they will not become errors before 1.6.0. Fit
+  parameter names such as `"abund Ca"` stay.
 - Deprecated `continuum_scattering_source` in favor of
   `continuum_scattering_mode`, and deprecated continuum-scattering mode `1` in
   favor of mode `2`.

@@ -101,6 +101,15 @@ def _get_solve_parameter_value(sme, name):
     return sme[name]
 
 
+def _abundance_log_message(sme, name):
+    """The abundance behind a free "abund X" parameter, whose value excludes [M/H]"""
+    element = _get_abund_element(name)
+    message = f"{element} used in synthesis: A = {sme.abund.get_A(element):.4f}"
+    if sme.abund.elem_dict[element] >= 2:
+        message += f", [{element}/M] = {sme.abund.get_xm(element):+.4f}"
+    return message
+
+
 def _set_solve_parameter_value(sme, name, value):
     """Write parameter value using the solver's internal scale."""
     sme[name] = value
@@ -1081,6 +1090,8 @@ class SME_Solver:
                             _format_log_value(value),
                             _format_log_value(unc),
                         )
+                    if _is_abund_parameter(name):
+                        logger.info("      %s", _abundance_log_message(sme, name))
                 logger.info(
                     "Final %s %s +- %s",
                     "vrad".ljust(10),
