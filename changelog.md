@@ -141,6 +141,14 @@ version; for the spherical transfer on optical depth this is not decided.
 
 ### Fixed
 
+- The abundances of atmospheres taken from a grid (`sme.atmo.abund`) counted
+  [M/H] twice, since the grids store the composition of each model with [M/H]
+  already applied: at [M/H] = -1, A(Fe) of a MARCS model read 5.45 instead of
+  6.45. [X/M] was zero for every grid model; [X/H] and [X/M] now refer to the
+  [M/H] = 0 composition of the grid. Synthetic spectra and fits are unchanged,
+  because they use `sme.abund`. An atmosphere embedded in a file saved earlier
+  keeps the old values; an atmosphere from a grid is recomputed at the next
+  synthesis. Reported by Jess Kocher.
 - Central depths of hydrogen lines (the `central_depth` column used by the
   `cdr` line selection) were wrong, for example 0.92 instead of 0.63 for H beta
   in a 4500 K giant; fixed in SMElib 6.13.25. With the default `almax` line

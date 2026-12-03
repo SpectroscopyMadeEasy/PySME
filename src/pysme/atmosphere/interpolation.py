@@ -10,7 +10,7 @@ from scipy.optimize import curve_fit
 
 from ..abund import Abund
 from ..large_file_storage import setup_atmo
-from .atmosphere import Atmosphere as Atmo
+from .atmosphere import Atmosphere as Atmo, grid_record_abund
 from .atmosphere import AtmosphereError, AtmosphereGrid
 from .savfile import SavFile
 
@@ -257,10 +257,11 @@ class AtmosphereInterpolator:
             abund_format = getattr(
                 self.atmo_grid, "abund_format", _field(record, "abund_format", "sme")
             )
-            return Abund(
-                monh=_field(record, "monh", 0),
-                pattern=np.array(abund, dtype=float, copy=True),
-                type=abund_format,
+            return grid_record_abund(
+                abund,
+                _field(record, "monh", 0),
+                abund_format,
+                getattr(self.atmo_grid, "_solar_abund", lambda: None)(),
             )
 
         # Check which depth scales are available in both input atmospheres.
