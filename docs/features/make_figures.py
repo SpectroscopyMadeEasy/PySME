@@ -2,12 +2,13 @@
 
 Run with an installed PySME that has these features:
 
-    python docs/features/make_figures.py nlte rays hydrogen scattering sphtau mu_error
+    python docs/features/make_figures.py nlte mu hydrogen scattering sphtau
 
 The atmosphere grids come from PySME's large file storage. The NLTE figures read
 the Ca grid (set PYSME_CA_GRID to its path, or let PySME locate it), and the
 scattering figure needs a VALD line list for 3920-3980 A (PYSME_NUV_LINELIST).
 """
+import json
 import logging
 import os
 import sys
@@ -18,6 +19,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import to_rgba
 
 from pysme.abund import Abund
 from pysme.atmosphere.interpolation import AtmosphereInterpolator
@@ -36,11 +38,48 @@ logging.disable(logging.INFO)
 plt.rcParams.update({"font.size": 11, "axes.grid": False, "figure.dpi": 100})
 
 
+# colours of the dark variant of every figure
+INK, FRAME = "#ced6dd", "#8a929b"
+DARK = {"#000000": INK, OLD: "#5b9ae6", NEW: "#f08555"}
+
+
+def darken(fig):
+    """Recolour a figure drawn for a white page for the dark theme of the documentation"""
+    swap = {to_rgba(k)[:3]: to_rgba(v)[:3] for k, v in DARK.items()}
+
+    def new(colour):
+        rgba = to_rgba(colour)
+        return (*swap.get(rgba[:3], rgba[:3]), rgba[3])
+
+    for text in fig.findobj(matplotlib.text.Text):
+        text.set_color(new(text.get_color()))
+    for line in fig.findobj(matplotlib.lines.Line2D):
+        line.set_color(new(line.get_color()))
+        line.set_markerfacecolor(new(line.get_markerfacecolor()))
+        line.set_markeredgecolor(new(line.get_markeredgecolor()))
+    for ax in fig.axes:
+        ax.patch.set_alpha(0)
+        for spine in ax.spines.values():
+            spine.set_edgecolor(FRAME)
+        ax.tick_params(which="both", color=FRAME)
+        legend = ax.get_legend()
+        if legend is not None:
+            legend.get_frame().set_facecolor("#1d2126")
+            legend.get_frame().set_edgecolor("#3a4149")
+
+
+def dark_name(name):
+    return name.replace(".png", "_dark.png")
+
+
 def save(fig, name):
+    """Write the figure for the light theme and, recoloured, for the dark theme"""
     fig.tight_layout()
     fig.savefig(OUT / name, dpi=130, facecolor="white")
+    darken(fig)
+    fig.savefig(OUT / dark_name(name), dpi=130, transparent=True)
     plt.close(fig)
-    print("wrote", name, flush=True)
+    print("wrote", name, "and", dark_name(name), flush=True)
 
 
 # --- NLTE grids -------------------------------------------------------------
@@ -60,45 +99,129 @@ def ca_grid(safe):
     return g
 
 
+def node_states(g, f, x):
+    """One string per log g row: how safe_interpolation treats every node of one [M/H] plane
+
+    c computed; 1 or 2 filled, with that many missing nodes in a row along the
+    direction used; w not filled although computed nodes exist further away on
+    both sides along some axis; - no computed node to fill it from.
+    """
+
+    def between(axis, idx):
+        size = (g._feh, g._grav, g._teff)[axis].size
+        found = []
+        for sign in (-1, 1):
+            k = idx[axis] + sign
+            while 0 <= k < size:
+                other = list(idx)
+                other[axis] = k
+                if g._node_is_computed(*other):
+                    found.append(k)
+                    break
+                k += sign
+        return len(found) == 2
+
+    rows = []
+    for gi in range(g._grav.size):
+        row = ""
+        for ti in range(g._teff.size):
+            idx = (f, gi, ti, x)
+            if g._node_is_computed(*idx):
+                row += "c"
+            elif g._fill_estimate(*idx) is not None:
+                # 2 is teff, 1 is logg; [M/H] (0) only if neither works
+                found = [g._bracket(a, idx) for a in (2, 1)]
+                found = [k for k in found if k] or [g._bracket(0, idx)]
+                row += str(min(k[2] for k in found))
+            else:
+                row += "w" if any(between(a, idx) for a in (0, 1, 2)) else "-"
+        rows.append(row)
+    return rows
+
+
 def nlte():
-    old, new = ca_grid(False), ca_grid(True)
-    T, G, Z = new._teff, new._grav, new._feh
+    """Coverage of the grids: data of the interactive map and a static picture"""
+    grid = ca_grid(True)
+    T, G, Z = grid._teff, grid._grav, grid._feh
+    x = int(np.argmin(abs(grid._xfe)))
+    # All 17 default grids have the same computed nodes for Teff >= 3000 K and the
+    # same log g and [M/H] axes, so the Ca grid serves for all of them. They differ
+    # only in where the Teff axis starts: (elements, lowest Teff).
+    data = dict(
+        groups=[["H Li C N O Na Mg Al Si K Ca Ti Mn Ba", 2500], ["Fe S Cu", 3000]],
+        teff=[float(v) for v in T],
+        logg=[float(v) for v in G],
+        monh=[float(v) for v in Z],
+        nodes=[node_states(grid, f, x) for f in range(Z.size)],
+    )
+    text = json.dumps(data, separators=(",", ":"))
+    (OUT / "nlte_coverage_data.js").write_text(
+        "// Written by docs/features/make_figures.py nlte\n"
+        f"window.PYSME_NLTE_COVERAGE = {text};\n"
+    )
+    print("wrote nlte_coverage_data.js", flush=True)
+
     f = int(np.argmin(abs(Z)))
-    x = int(np.argmin(abs(new._xfe)))
-    fig, ax = plt.subplots(1, 2, figsize=(13, 4.8), gridspec_kw=dict(width_ratios=[1.35, 1]))
-    a = ax[0]
-    warm = np.nonzero(T >= 3000)[0]
-    for gi in range(G.size):
-        for ti in warm:
-            if new._node_is_computed(f, gi, ti, x):
-                a.plot(T[ti], G[gi], "s", color=OLD, ms=4)
-            elif new._fill_estimate(f, gi, ti, x) is not None:
-                a.plot(T[ti], G[gi], "o", color=NEW, ms=9)
-    a.plot([], [], "s", color=OLD, label="computed node")
-    a.plot([], [], "o", color=NEW, label="not computed, filled from neighbours")
-    a.set_xlim(8150, 2900)
+    coverage_picture(T, G, data["nodes"][f], "nlte_safe_interpolation.png",
+                     node="#2a78d6", fill={"1": "#e25f2b", "2": "#7a2e8f"}, full="#d3e3f8",
+                     filled="#fde3b0", ink="#222832", muted="#48566b", background="white")
+    coverage_picture(T, G, data["nodes"][f], dark_name("nlte_safe_interpolation.png"),
+                     node="#5b9ae6", fill={"1": "#f08555", "2": "#b570c8"}, full="#21385a",
+                     filled="#57431a", ink=INK, muted="#9ca4af", background="none")
+
+
+def coverage_picture(T, G, rows, name, node, fill, full, filled, ink, muted, background):
+    """The interactive map (safe_interpolation on) as a still picture, in the colours of one theme"""
+    ng, nt = G.size, T.size
+    inside = np.array([[all(rows[j][i] in "c12" for j in (g, g + 1) for i in (t, t + 1))
+                        for t in range(nt - 1)] for g in range(ng - 1)])
+
+    def is_in(g, t):
+        return 0 <= g < ng - 1 and 0 <= t < nt - 1 and inside[g, t]
+
+    # sizes follow the 760 x 500 drawing of the interactive map; one unit is 0.72 pt
+    fig = plt.figure(figsize=(7.6, 5.0))
+    a = fig.add_axes([48 / 760, 42 / 500, 698 / 760, 444 / 500])
+    a.patch.set_alpha(0)
+    for g in range(ng - 1):
+        for t in range(nt - 1):
+            if inside[g, t]:
+                computed = all(rows[j][i] == "c" for j in (g, g + 1) for i in (t, t + 1))
+                a.add_patch(plt.Rectangle((T[t], G[g]), T[t + 1] - T[t], G[g + 1] - G[g],
+                                          color=full if computed else filled, lw=0))
+    dash = dict(color=ink, lw=1.15, ls=(0, (3.8, 1.9)))
+    for g in range(ng):
+        for t in range(nt - 1):
+            if is_in(g - 1, t) != is_in(g, t):
+                a.plot(T[t : t + 2], [G[g], G[g]], **dash)
+    for g in range(ng - 1):
+        for t in range(nt):
+            if is_in(g, t - 1) != is_in(g, t):
+                a.plot([T[t], T[t]], G[g : g + 2], **dash)
+    for g in range(ng):
+        for t in range(nt):
+            state = rows[g][t]
+            used = any(is_in(j, i) for j in (g - 1, g) for i in (t - 1, t))
+            if state == "c":
+                a.plot(T[t], G[g], "s", color=node, ms=4.3, mew=0, zorder=3)
+            elif state in "12" and used:
+                a.plot(T[t], G[g], "o", color=fill[state], ms=9, mew=0, zorder=4)
+                a.text(T[t], G[g], state, color="white", fontsize=6.5, fontweight="bold",
+                       ha="center", va="center", zorder=5)
+    a.set_xlim(8150, 2350)
     a.set_ylim(5.8, -0.8)
-    a.set_xlabel("Teff (K)")
-    a.set_ylabel("log g")
-    a.set_title("Ca NLTE grid, [M/H] = 0 (blank: no model, LTE)")
-    a.legend(loc="upper left", fontsize=9)
-    gi = int(np.argmin(abs(G - 3.5)))
-    atmo = {"rhox": new._depth[f, gi, int(np.argmin(abs(T - 6750)))]}
-    teff = np.linspace(6750, 7250, 21)
-    b_old = np.array([old.get(0.0, t, G[gi], Z[f], atmo) for t in teff])
-    b_new = np.array([new.get(0.0, t, G[gi], Z[f], atmo) for t in teff])
-    depth, level = np.unravel_index(np.argmax(np.abs(np.log10(b_old[10]) - np.log10(b_new[10]))), b_old[10].shape)
-    a = ax[1]
-    a.plot(teff, b_old[:, depth, level], "-", color=OLD, lw=2, label="default: fill value b = 1 used as data")
-    a.plot(teff, b_new[:, depth, level], "-", color=NEW, lw=2.5, label="safe_interpolation = True")
-    a.axvline(7000, color=GREY, ls=":", lw=1)
-    a.text(7005, 0.03, "7000 K node\nnot computed", color=GREY, fontsize=9, transform=a.get_xaxis_transform())
-    a.set_yscale("log")
-    a.set_xlabel("Teff (K)")
-    a.set_ylabel("departure coefficient b")
-    a.set_title("One Ca level, log g = 3.5 (largest difference)")
-    a.legend(fontsize=9)
-    save(fig, "nlte_safe_interpolation.png")
+    a.set_xticks(range(8000, 2999, -1000))
+    a.set_yticks(range(0, 6))
+    for side in ("top", "right"):
+        a.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        a.spines[side].set_color(muted)
+    a.tick_params(color=muted, labelcolor=muted, labelsize=8.6)
+    a.set_xlabel("Effective temperature (K)", color=muted, fontsize=8.6)
+    a.set_ylabel("log g", color=muted, fontsize=8.6)
+    fig.savefig(OUT / name, dpi=200, facecolor=background, transparent=background == "none")
+    plt.close(fig)
+    print("wrote", name, flush=True)
 
 
 # --- spherical atmospheres ------------------------------------------------
@@ -141,41 +264,37 @@ def static_rays(n):
     return np.sqrt((np.arange(n)[::-1] + 0.5) / n)
 
 
-def rays():
+def mu():
+    """Left: where the rays sit on the whole disc of one extended giant; right: the flux error against log g"""
     grid, dll = marcs_sph(), SME_DLL()
     lines = ValdFile(str(HERE / "brackett_br10_br11.lin"))
-    wave = np.arange(5170.0, 5171.0, 0.5)
-    fig, ax = plt.subplots(1, 2, figsize=(13, 4.6))
-    for a, logg in zip(ax, (0.5, 3.0)):
-        atmo = marcs_node(grid, 4500.0, logg)
-        atmo.ndep = len(atmo.height)
-        top = atmo.height[0] + atmo.radius
-        edge = (atmo.height[-1] + atmo.radius) / top
-        dense = rays_of(atmo, 38, 37)
-        _, cont = continuum(dll, lines, 4500.0, logg, atmo, dense, wave)
-        p, c = np.sqrt(1 - dense**2), cont[:, 0] / cont[:, 0].max()
-        order = np.argsort(p)
-        p, c = p[order], c[order]
-        a.semilogy(p, c, color=GREY, lw=1.5, label="intensity (75 rays)")
-        for mu, marker, color, label, size in (
-            (static_rays(7), "o", OLD, "default: 7 fixed rays", 10),
-            (rays_of(atmo, 15, 15), "^", NEW, "mu_dynamic: 15 + 15 rays", 6),
-        ):
-            q = np.sqrt(1 - mu**2)
-            a.plot(q, np.interp(q, p, c), marker, color=color, ms=size,
-                   mfc="none" if marker == "o" else color, mew=2 if marker == "o" else 1, label=label)
-        a.axvline(edge, color="k", ls="--", lw=1)
-        a.set_xlim(edge - 0.35 * (1 - edge), 1.0005)
-        a.set_title(f"log g = {logg}: outer edge of the star")
-        a.set_xlabel("distance from disk centre / outer radius")
-    ax[0].set_ylabel("continuum intensity / centre")
-    ax[0].legend(fontsize=9, loc="lower left")
-    save(fig, "mu_dynamic_rays.png")
+    fig, ax = plt.subplots(1, 2, figsize=(11, 4.5))
 
+    logg = 0.5
+    atmo = marcs_node(grid, 4500.0, logg)
+    atmo.ndep = len(atmo.height)
+    edge = (atmo.height[-1] + atmo.radius) / (atmo.height[0] + atmo.radius)
+    dense = np.concatenate([[1.0], rays_of(atmo, 38, 37)])  # with the disc centre
+    _, cont = continuum(dll, lines, 4500.0, logg, atmo, dense, np.arange(5170.0, 5171.0, 0.5))
+    p, c = np.sqrt(1 - dense**2), cont[:, 0] / cont[:, 0].max()
+    order = np.argsort(p)
+    p, c = p[order], c[order]
+    a = ax[0]
+    a.semilogy(p, c, color=GREY, lw=1.5, label="intensity")
+    for rays, marker, color, label, size in (
+        (static_rays(7), "o", OLD, "default: 7 fixed rays", 11),
+        (rays_of(atmo, 15, 15), "^", NEW, "mu_dynamic: 15 + 15 rays", 6),
+    ):
+        q = np.sqrt(1 - rays**2)
+        a.plot(q, np.exp(np.interp(q, p, np.log(c))), marker, color=color, ms=size,
+               mfc="none" if marker == "o" else color, mew=2 if marker == "o" else 1, label=label)
+    a.axvline(edge, color="k", ls="--", lw=1, label="beyond: grazing rays")
+    a.set_xlim(0, 1.02)
+    a.set_title(f"Rays across the whole disc, log g = {logg}")
+    a.set_xlabel("distance from disc centre / outer radius")
+    a.set_ylabel("continuum intensity / centre")
+    a.legend(fontsize=9, loc="lower left")
 
-def mu_error():
-    grid, dll = marcs_sph(), SME_DLL()
-    lines = ValdFile(str(HERE / "brackett_br10_br11.lin"))
     wave = np.arange(5170.0, 5172.0 + 1e-9, 0.04)
     loggs = (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
     err = {"static": [], "dynamic": []}
@@ -183,13 +302,13 @@ def mu_error():
         atmo = marcs_node(grid, 4500.0, logg)
         atmo.ndep = len(atmo.height)
         flux = {}
-        for key, mu in (("ref", rays_of(atmo, 38, 37)), ("static", static_rays(7)), ("dynamic", rays_of(atmo, 15, 15))):
-            _, cont = continuum(dll, lines, 4500.0, logg, atmo, mu, wave)
-            flux[key] = Synthesizer.integrate_flux(mu, cont, 1.0, 0.0, 0.0)
+        for key, rays in (("ref", rays_of(atmo, 38, 37)), ("static", static_rays(7)), ("dynamic", rays_of(atmo, 15, 15))):
+            _, cont = continuum(dll, lines, 4500.0, logg, atmo, rays, wave)
+            flux[key] = Synthesizer.integrate_flux(rays, cont, 1.0, 0.0, 0.0)
         for key in err:
             err[key].append(100 * np.median(flux[key] / flux["ref"] - 1))
         print("log g", logg, {k: round(v[-1], 3) for k, v in err.items()}, flush=True)
-    fig, a = plt.subplots(figsize=(6.5, 4.6))
+    a = ax[1]
     a.axhline(0, color="k", lw=0.6)
     a.plot(loggs, err["static"], "o-", color=OLD, lw=2, label="default: 7 fixed rays")
     a.plot(loggs, err["dynamic"], "^-", color=NEW, lw=2, label="mu_dynamic: 15 + 15 rays")
@@ -197,7 +316,7 @@ def mu_error():
     a.set_ylabel("continuum flux error (%)")
     a.set_title("Error against 75 rays, 5170 A")
     a.legend(fontsize=9)
-    save(fig, "mu_dynamic_error.png")
+    save(fig, "mu_dynamic.png")
 
 
 # --- spectra --------------------------------------------------------------

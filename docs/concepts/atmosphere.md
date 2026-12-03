@@ -53,6 +53,12 @@ construct a fresh grid atmosphere.
 ## Spherical transfer on optical depth
 
 ```{image} ../_static/features/sph_tau.png
+:class: only-light
+:alt: A giant synthesized in spherical geometry on the RHOX and on the TAU scale
+```
+
+```{image} ../_static/features/sph_tau_dark.png
+:class: only-dark
 :alt: A giant synthesized in spherical geometry on the RHOX and on the TAU scale
 ```
 

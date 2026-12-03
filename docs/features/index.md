@@ -1,9 +1,5 @@
 # New in PySME 1.3
 
-This page shows what is new, what you have to switch on, and what changes your
-results without any switch. Each picture links to the page that explains the
-feature.
-
 ## At a glance
 
 | Feature | How to switch it on | In 1.3 | Planned as default in the next major version |
@@ -14,11 +10,7 @@ feature.
 | [Coherent continuum scattering](#coherent-continuum-scattering) | `sme.continuum_scattering_mode = 2` (with NLTE also safe interpolation) | off | not decided |
 | [Hydrogen line profiles](#hydrogen-line-profiles) | nothing: already the default | **on** | |
 
-## Switch on when you want them
-
-These do not change anything unless you set the switch.
-
-### Safe NLTE interpolation
+## Safe NLTE interpolation
 
 The NLTE grids contain nodes where no model was computed. By default their fill
 values (`b = 1`) are interpolated as if they were data, and departure
@@ -31,14 +23,20 @@ sme.nlte.safe_interpolation = True
 ```
 
 ```{image} ../_static/features/nlte_safe_interpolation.png
-:alt: NLTE grid coverage and the effect of the fill values on one departure coefficient
+:class: only-light
+:alt: Computed and filled nodes of the NLTE grids
 :target: ../concepts/nlte.html#safe-interpolation-opt-in
 ```
 
-[How it works and when it applies](../concepts/nlte.md#safe-interpolation-opt-in) ·
-<a href="../_static/features/nlte_grid_coverage.html">Interactive map of the NLTE grid coverage</a>
+```{image} ../_static/features/nlte_safe_interpolation_dark.png
+:class: only-dark
+:alt: Computed and filled nodes of the NLTE grids
+:target: ../concepts/nlte.html#safe-interpolation-opt-in
+```
 
-### Dynamical mu-spacing
+[How it works](../concepts/nlte.md#safe-interpolation-opt-in)
+
+## Dynamical mu-spacing
 
 For spherical atmospheres, PySME can place the rays from the depth grid of each
 model, with a set of grazing rays through the thin outer shell. The fixed rays
@@ -50,20 +48,21 @@ sme.mu_dynamic = True
 sme.nmu_dyn = [15, 15]   # core and grazing rays (default)
 ```
 
-```{image} ../_static/features/mu_dynamic_rays.png
-:alt: Positions of the fixed and the dynamical rays at the edge of two giants
+```{image} ../_static/features/mu_dynamic.png
+:class: only-light
+:alt: 7 fixed and 15 + 15 dynamical rays across the disc of a giant, and the continuum flux error against log g
 :target: ../advance/how-to.html#how-to-enable-dynamical-mu-spacing
 ```
 
-```{image} ../_static/features/mu_dynamic_error.png
-:alt: Continuum flux error of 7 fixed rays and of dynamical mu-spacing against log g
-:width: 520px
+```{image} ../_static/features/mu_dynamic_dark.png
+:class: only-dark
+:alt: 7 fixed and 15 + 15 dynamical rays across the disc of a giant, and the continuum flux error against log g
 :target: ../advance/how-to.html#how-to-enable-dynamical-mu-spacing
 ```
 
 [How to enable dynamical mu-spacing](../advance/how-to.md#how-to-enable-dynamical-mu-spacing)
 
-### Spherical transfer on optical depth
+## Spherical transfer on optical depth
 
 Spherical atmospheres can now be given to the radiative transfer on the optical
 depth scale at 5000 Å, as plane-parallel ones already could. It needs SMElib
@@ -77,13 +76,20 @@ sme.atmo.depth = "TAU"
 ```
 
 ```{image} ../_static/features/sph_tau.png
+:class: only-light
+:alt: A giant synthesized in spherical geometry on the RHOX and on the TAU scale
+:target: ../concepts/atmosphere.html#spherical-transfer-on-optical-depth
+```
+
+```{image} ../_static/features/sph_tau_dark.png
+:class: only-dark
 :alt: A giant synthesized in spherical geometry on the RHOX and on the TAU scale
 :target: ../concepts/atmosphere.html#spherical-transfer-on-optical-depth
 ```
 
 [Configuration and limits](../concepts/atmosphere.md#spherical-transfer-on-optical-depth)
 
-### Coherent continuum scattering
+## Coherent continuum scattering
 
 The scattering part of the continuum can be included with a mean intensity that
 sees the lines. This matters most where scattering is strong, such as the near
@@ -96,27 +102,39 @@ sme.nlte.safe_interpolation = True  # only needed with NLTE
 ```
 
 ```{image} ../_static/features/scattering_mode2.png
+:class: only-light
+:alt: Ca H and K region of a metal-poor giant with and without coherent scattering
+:target: ../advance/how-to.html#how-to-include-coherent-continuum-scattering-in-the-continuum-source
+```
+
+```{image} ../_static/features/scattering_mode2_dark.png
+:class: only-dark
 :alt: Ca H and K region of a metal-poor giant with and without coherent scattering
 :target: ../advance/how-to.html#how-to-include-coherent-continuum-scattering-in-the-continuum-source
 ```
 
 [How to include coherent scattering](../advance/how-to.md#how-to-include-coherent-continuum-scattering-in-the-continuum-source)
 
-## Already the default: your results change
-
-### Hydrogen line profiles
+## Hydrogen line profiles
 
 Hydrogen lines now come from Paul Barklem's HLINOP code with the broadening
 mechanisms convolved instead of added. Lines without Stehlé tables change most.
 
 ```{image} ../_static/features/hydrogen_br11.png
+:class: only-light
+:alt: Br 11 in the solar model with the earlier and the new hydrogen line profiles
+:target: ../advance/how-to.html#how-to-restore-the-earlier-hydrogen-line-profiles
+```
+
+```{image} ../_static/features/hydrogen_br11_dark.png
+:class: only-dark
 :alt: Br 11 in the solar model with the earlier and the new hydrogen line profiles
 :target: ../advance/how-to.html#how-to-restore-the-earlier-hydrogen-line-profiles
 ```
 
 [What changed and how to restore the earlier profiles](../advance/how-to.md#how-to-restore-the-earlier-hydrogen-line-profiles)
 
-### Other changes that affect results or files
+## Other changes that affect results or files
 
 - The first ionization energy of Nb is corrected (6.759 eV instead of
   6.879 eV). Abundances from Nb I lines rise by roughly 0.1–0.15 dex for

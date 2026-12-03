@@ -56,8 +56,14 @@ accurate than LTE.
 
 ## How to enable dynamical mu-spacing
 
-```{image} ../_static/features/mu_dynamic_rays.png
-:alt: Positions of the fixed and the dynamical rays at the edge of two giants
+```{image} ../_static/features/mu_dynamic.png
+:class: only-light
+:alt: 7 fixed and 15 + 15 dynamical rays across the disc of a giant, and the continuum flux error against log g
+```
+
+```{image} ../_static/features/mu_dynamic_dark.png
+:class: only-dark
+:alt: 7 fixed and 15 + 15 dynamical rays across the disc of a giant, and the continuum flux error against log g
 ```
 
 By default, PySME uses the `mu` values you set on `sme.mu` (or the class
@@ -180,6 +186,12 @@ sme.h_line_profile = "legacy"   # default: "convolved"
 ```
 
 ```{image} ../_static/features/hydrogen_br11.png
+:class: only-light
+:alt: Br 11 in the solar model with the earlier and the new hydrogen line profiles
+```
+
+```{image} ../_static/features/hydrogen_br11_dark.png
+:class: only-dark
 :alt: Br 11 in the solar model with the earlier and the new hydrogen line profiles
 ```
 
