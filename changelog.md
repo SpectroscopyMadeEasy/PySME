@@ -40,7 +40,7 @@ version; for the spherical transfer on optical depth this is not decided.
   output is no longer sorted by author. Loading a saved structure that holds the
   old default code references replaces them with the new ones; edited
   `citation_info` text is kept.
-- Updated the bundled SMElib to v6.13.24 (via v6.13.21 to v6.13.23).
+- Updated the bundled SMElib to v6.13.25 (via v6.13.21 to v6.13.24).
   Hydrogen lines now come from Paul Barklem's HLINOP/HLINPROF code (SMElib
   submodule `smelib/external/hlinop`; clone PySME with `--recursive`), with
   the broadening mechanisms convolved instead of added. Default spectra change
@@ -67,6 +67,16 @@ version; for the spherical transfer on optical depth this is not decided.
   now returns an error instead of silently omitting the opacity or crashing.
   The atomic weights of Yb (170.040 -> 173.040) and Pa (230.040 -> 231.036)
   are corrected, which slightly narrows their lines.
+- SMElib v6.13.25 corrects the first ionization energy of Nb to 6.759 eV (NIST:
+  6.75885 eV; it was 6.879 eV). Abundances derived from Nb I lines rise by
+  roughly 0.1-0.15 dex for 4500-6500 K; Nb II lines are barely affected.
+  The contribution functions of rays that turn inside a spherical atmosphere
+  (grazing rays) change: layers below the turning point now get zero, with the
+  same total on the layers above; spectra and continua are bitwise identical.
+  With a non-default hydrogen option, the hydrogen continuum opacity is no
+  longer counted twice in a narrow interval (0.01-0.065 A) at each series limit
+  n = 1-8. Some calls that used to succeed with wrong or out-of-date input now
+  return an error; see the SMElib changelog.
 - PySME passes the wavelength medium of the line list (`sme.linelist.medium`)
   to SMElib, so that the hydrogen lines and the continuous opacities use the
   same medium; line lists without a medium are taken as air, as for VALD. The
@@ -75,7 +85,7 @@ version; for the spherical transfer on optical depth this is not decided.
 - The line-information caches (CDR/ALMAX) include the hydrogen-line settings
   in their key; caches written by earlier versions are recomputed.
 - The fallback download of SMElib (used only when the bundled library is
-  missing) takes the release that matches the `smelib` submodule (v6.13.24)
+  missing) takes the release that matches the `smelib` submodule (v6.13.25)
   from the SpectroscopyMadeEasy/SMElib repository, instead of the latest
   release.
 - Test references: the H alpha regression data and the solar and Arcturus
