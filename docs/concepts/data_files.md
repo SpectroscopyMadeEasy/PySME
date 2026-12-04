@@ -83,3 +83,68 @@ These files can also be downloaded manually by:
 - Download the nlte_grids in [zenodo](https://doi.org/10.5281/zenodo.3888393).
 - The files (mainly atmosphere models and NLTE departure coefficient grids) required by PySME will be saved inside `~/.sme/`. These files can be large thus if your home directory is small, we recommend to create a softlink for `~/.sme`.
 ```
+
+## Compact NLTE grids
+
+PySME can also read NLTE grids stored in a compact format, which takes less disk
+space. A compact grid is used like any other grid, for example by giving its path:
+
+```python
+sme.nlte.set_nlte("Na", "/path/to/nlte_Na_compact.grd")
+```
+
+In a compact grid the departure coefficients are stored as float32 values,
+identical records and identical level rows are stored once, and each record is
+compressed with zlib. All other entries are copied unchanged. How much smaller a
+grid becomes depends on how much of its content is repeated.
+
+PySME versions without compact grid support cannot read these files; they fail
+with `KeyError` because the `models` entry is absent. The default download links
+are not changed and still point to grids in the original format.
+
+### Converting a grid
+
+1. Download the original grid and check it against the size or checksum given by
+   its provider. If it comes as an archive (`.tar.gz`) or compressed
+   (`.grd.gz`), unpack it first: the converter reads the `.grd` file.
+2. Convert it and compare every grid node with the original:
+
+   ```bash
+   python -m pysme.nlte_compact original.grd compact.grd --verify
+   ```
+
+   The same steps are available in Python as `pysme.nlte_compact.convert` and
+   `pysme.nlte_compact.verify`. No settings per element are needed: the sizes of
+   the grid and the repeated records are determined from the file. The original
+   file is not modified, so there must be disk space for both files.
+3. Check the output. The line starting with `verified:` means that every grid
+   node equals the original value cast to float32. It also reports
+   `nodes_without_record`, the number of nodes that are listed in the grid but
+   have no data in the file. Such nodes are kept as they are and do not stop the
+   conversion. If there are more of them than expected, check the original file.
+
+`--verify` compares the compact file with the input file. It does not show that
+the input file is complete or correct.
+
+The conversion stops, without writing the output file, if
+
+- the cast to float32 changes any value by more than 1.2e-7 (relative),
+- a record contains NaN or infinite values,
+- the model records do not all have the same shape and type,
+- the input has no `models` entry (the node table of PySME `.grd` files), or
+- the input is already in the compact format.
+
+The converter is made for the PySME `.grd` files. Other grids, such as old ones
+made for IDL SME, have not been tested.
+
+### Distributing a compact grid
+
+- Give the file a new name. Do not replace an original file that is already
+  linked, because PySME versions without compact grid support would download a
+  file they cannot read.
+- Keep the citation of the original grid, follow its license, and state that the
+  file has been converted.
+- Point `datafiles_nlte.json` to a compact grid only in a PySME release that can
+  read the compact format.
+- For a new element or a grid with a changed structure, also compare spectra
+  synthesized with the original and the compact grid.
