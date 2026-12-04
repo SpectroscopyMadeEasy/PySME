@@ -205,6 +205,8 @@ version; for the spherical transfer on optical depth this is not decided.
   new `UpdateLineList32`, so building PySME needs an SMElib newer than
   v6.13.24. Fitting line parameters with `solve` always sends the whole line
   list and was not affected.
+- String records of 10000 bytes or more in NLTE grid files were silently
+  truncated when read (the type name `S<size>` was cut to five characters).
 - Converting a downloaded IDL `.sav` atmosphere grid no longer writes a cache
   that PySME 1.2.x cannot read (`Invalid SIGNATURE: b'PK'`). A grid already
   converted by 1.3.0rc1 to rc3 stays unreadable for 1.2.x until its cached file

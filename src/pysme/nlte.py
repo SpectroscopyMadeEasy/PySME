@@ -216,7 +216,7 @@ class DirectAccessFile:
         # ndim, n1, n2, ..., typecode, size
         dtype = np.array(
             [cls.idl_typecode(d[1 + d[0]]) for d in directory["size"]],
-            dtype="U5",
+            dtype=object,
         )
         shape = np.empty(ndir, dtype=object)
         shape[:] = [tuple(d[1 : d[0] + 1]) for d in directory["size"]]
