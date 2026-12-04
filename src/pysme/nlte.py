@@ -15,6 +15,7 @@ from tqdm import tqdm
 from .abund import Abund
 from .abund import elements as abund_elem
 from .data_structure import Collection, CollectionFactory, array, asbool, astype, oneof, this
+from .nlte_compact import decompress_record, read_compact_header
 from . import util
 
 # from memory_profiler import profile
@@ -296,6 +297,9 @@ class Grid:
     #: PySME 1.3.0rc4. Set from `sme.nlte.safe_interpolation`.
     safe_interpolation = False
 
+    #: header of a compact grid (pysme.nlte_compact), None for the original format
+    _compact = None
+
     # @profile
     def __init__(
         self,
@@ -324,6 +328,9 @@ class Grid:
         self.directory = DirectAccessFile(self.fname)
         self.version = self.directory.version
 
+        # None for the original format, see pysme.nlte_compact
+        self._compact = read_compact_header(self.directory)
+
         # Check atmosphere compatibility
         if "atmosphere_grid" in self.directory.key:
             self.atmosphere_grid = self.directory["atmosphere_grid"][0]
@@ -338,7 +345,8 @@ class Grid:
         self._feh = self.directory["feh"]
         self._xfe = self.directory["abund"]
         # The position of the models in the datafile
-        self._keys = self.directory["models"].astype("U")
+        model_key = "models" if self._compact is None else "model_index"
+        self._keys = self.directory[model_key].astype("U")
 
         try:
             depth_name = str.lower(sme.atmo.interp)
@@ -401,6 +409,13 @@ class Grid:
         self._active_match_key = None
         self._cache_grid_metadata()
         self._refresh_matching(sme, key=self._matching_cache_key(sme))
+
+    def _read_model(self, name):
+        """Departure coefficients of one stored model, shape (nrows, ndepth)"""
+        record = self.directory[name]
+        if self._compact is None:
+            return record
+        return decompress_record(record, self._compact[1])
 
     def _set_linelist_view(self, sme):
         if "use_indices" in sme.linelist._lines.columns:
@@ -604,7 +619,7 @@ class Grid:
     def _node_array(self, f, g, t, x):
         """Coefficients of one grid node, or None if the grid has no record"""
         try:
-            return np.asarray(self.directory[self._keys[f, g, t, x]])
+            return np.asarray(self._read_model(self._keys[f, g, t, x]))
         except KeyError:
             return None
 
@@ -764,7 +779,7 @@ class Grid:
 
         # Read the models with those parameters, and store depth and level
         # Create storage array
-        ndepths, nlevel = self.directory[self._keys[0, 0, 0, 0]].shape
+        ndepths, nlevel = self._read_model(self._keys[0, 0, 0, 0]).shape
         nabund = len(x)
         nteff = len(t)
         ngrav = len(g)
@@ -780,7 +795,7 @@ class Grid:
         ):
             model = self._keys[f[l], g[k], t[j], x[i]]
             try:
-                self.bgrid[:, :, i, j, k, l] = self.directory[model]
+                self.bgrid[:, :, i, j, k, l] = self._read_model(model)
             except KeyError:
                 warnings.warn(
                     f"Missing Model for element {self.elem}: T={self._teff[t[j]]}, logg={self._grav[g[k]]}, feh={self._feh[f[l]]}, abund={self._xfe[x[i]]:.2f}"
@@ -799,7 +814,11 @@ class Grid:
         # Remap the previous indices into a collapsed sequence
         # level_labels = level_labels[iused]
         if self.iused is not None:
-            self.bgrid = self.bgrid[self.iused, ...]
+            used = self.iused
+            if self._compact is not None:
+                # rows of the stored (level-deduplicated) records
+                used = self._compact[0][used]
+            self.bgrid = self.bgrid[used, ...]
         else:
             self.bgrid = self.bgrid[False]
 
