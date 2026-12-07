@@ -44,9 +44,20 @@ def apply_broadening(ipres, x_seg, y_seg, type="gauss", sme=None):
     if sme is None and type in ["table", None]:
         raise AttributeError(f"SME structure needs to be passed when using type={type}")
 
-    # Using the log-linear wavelength grid requires using the first point
-    # for specifying the width of the instrumental profile
-    hwhm = 0.5 * x_seg[0] / ipres if ipres > 0 else 0
+    # Width of the instrumental profile (Dec 2026). gaussbroad and sincbroad
+    # convert hwhm to pixels with the mean step dwx of x_seg. x_seg is uniform
+    # in log(lambda) with relative step rx, so a profile of FWHM lambda/ipres
+    # spans 1/(ipres*rx) pixels everywhere in the segment, which needs
+    # hwhm = 0.5*dwx/(ipres*rx). The previous 0.5*x_seg[0]/ipres made the
+    # profile narrower by about L/2, L = ln(x_seg[-1]/x_seg[0]), and the width
+    # changed with the padding. Same as IDL sme_func.
+    if ipres > 0:
+        nx = len(x_seg)
+        dwx = (x_seg[-1] - x_seg[0]) / (nx - 1)
+        rx = np.expm1(np.log(x_seg[-1] / x_seg[0]) / (nx - 1))
+        hwhm = 0.5 * dwx / (ipres * rx)
+    else:
+        hwhm = 0
 
     if type is None:
         type = sme.iptype
