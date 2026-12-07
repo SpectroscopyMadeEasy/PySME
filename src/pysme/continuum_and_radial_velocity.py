@@ -761,10 +761,15 @@ def apply_radial_velocity(wave, wmod, smod, vrad, segments, copy=False):
     if vrad is None:
         return smod
     for il in segments:
+        # Dec 2026: the shifted grid is a new array. Shifting wmod in place
+        # made the second call in apply_radial_velocity_and_continuum_synth
+        # (for the continuum) shift it again, so CMOD was placed at twice
+        # the velocity, and sme.wmod (a shallow copy) ended at 2*vrad.
+        w = wmod[il]
         if vrad[il] is not None:
             rv_factor = np.sqrt((1 + vrad[il] / c_light) / (1 - vrad[il] / c_light))
-            wmod[il] *= rv_factor
-        smod[il] = np.interp(wave[il], wmod[il], smod[il])
+            w = w * rv_factor
+        smod[il] = np.interp(wave[il], w, smod[il])
     return smod
 
 
@@ -1058,6 +1063,7 @@ def determine_radial_velocity(
             corr = np.sum(corrs_interp, axis=0)
 
             # Concatenate the segments for the last step
+            seg_id = np.concatenate([np.full(len(xi), i) for i, xi in enumerate(x_obs)])
             mask = np.concatenate(mask)
             mask_wider = np.concatenate(mask_wider)
             x_obs = np.concatenate(x_obs)
@@ -1071,30 +1077,40 @@ def determine_radial_velocity(
         # Retrieve the initial cross correlation guess
         offset = np.argmax(corr)
         rvel = x_shift[offset]
-
-        # Normalize the spectra to 1
-        y_obs = y_obs / np.nanpercentile(y_obs, 95)
-        y_obs -= 1
-        y_syn = y_syn / np.nanpercentile(y_syn, 95)
-        y_syn -= 1
-
-        # Apply mask
-        y_obs[~mask] = 0
-        y_syn[~mask_wider] = 0
-        u_obs = u_obs.copy()
-        u_obs[~mask] = 1
+        if sme.vrad_flag == "each":
+            seg_id = np.zeros(len(x_obs), dtype=int)
 
         # Then minimize the least squares for a better fit
         # as cross correlation can only find
+        #
+        # Residuals (Dec 2026): at each trial velocity a continuum scale,
+        # linear in wavelength and separate for each segment, is fitted to
+        # the line points by weighted least squares, as IDL sme_crvmatch
+        # (discrep) does. Before, both spectra were divided by their 95th
+        # percentile, which in line-rich spectra is not the continuum level
+        # (AU Mic: model 0.63-0.89, observation 0.85-0.95); the mismatch
+        # dominated chi^2, whose minimum then lay far from the velocity the
+        # cross correlation had found (-22..+123 km/s instead of 52).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w_obs = np.where(mask, 1 / u_obs, 0.0)
+        w_obs = np.nan_to_num(w_obs, nan=0, posinf=0, neginf=0)
+        yw = np.nan_to_num(y_obs) * w_obs
+        tell_arr = np.broadcast_to(tell, x_obs.shape)
+        blocks = []
+        for i in np.unique(seg_id):
+            sel = np.flatnonzero((seg_id == i) & (w_obs > 0))
+            if len(sel) > 0:
+                blocks.append((sel, x_obs[sel] - x_obs[sel].mean()))
+
         def func(rv):
             rv_factor = np.sqrt((1 - rv / c_light) / (1 + rv / c_light))
-            shifted = interpolator(x_obs * rv_factor)
-            resid = (y_obs - shifted * tell) / u_obs
-            resid[~mask] = 0
-            resid = np.nan_to_num(resid, copy=False, nan=0, posinf=0, neginf=0)
-            return resid
-
-        interpolator = lambda x: np.interp(x, x_syn, y_syn)
+            model = np.interp(x_obs * rv_factor, x_syn, y_syn) * tell_arr
+            resid = np.zeros(len(x_obs))
+            for sel, dx in blocks:
+                a = np.column_stack((model[sel], model[sel] * dx)) * w_obs[sel, None]
+                coef, *_ = np.linalg.lstsq(a, yw[sel], rcond=None)
+                resid[sel] = yw[sel] - a @ coef
+            return np.nan_to_num(resid, copy=False, nan=0, posinf=0, neginf=0)
         try:
             res = least_squares(func, x0=rvel, **least_squares_kwargs)
             rvel = res.x[0]
