@@ -158,6 +158,7 @@ version; for the spherical transfer on optical depth this is not decided.
 
 ### Fixed
 
+- Radial velocities: the least-squares refinement now fits a linear continuum scale per segment at each trial velocity instead of normalising observation and model by their 95th percentiles, which moved the fit far from the cross-correlation result in line-rich spectra. The model wavelengths are no longer shifted in place, which put the continuum (`cont`) at twice the velocity. With `vrad_flag='each'`, segments without a usable velocity (fit failed, at a bound, uncertainty or outlier test) get the mean of the other segments and are flagged in the new `sme.vrad_ok`.
 - The abundances of atmospheres taken from a grid (`sme.atmo.abund`) counted
   [M/H] twice, since the grids store the composition of each model with [M/H]
   already applied: at [M/H] = -1, A(Fe) of a MARCS model read 5.45 instead of
