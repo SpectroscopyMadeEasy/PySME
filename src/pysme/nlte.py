@@ -1162,7 +1162,10 @@ class Grid:
                     xp,
                     yp,
                     bounds_error=False,
-                    fill_value="extrapolate",
+                    # Dec 2026: outside the grid model's depth range keep the
+                    # end value (was cubic extrapolation, which can overshoot);
+                    # same as IDL
+                    fill_value=(yp[np.argmin(xp)], yp[np.argmax(xp)]),
                     kind="cubic",
                 )(target_depth)
 
