@@ -340,6 +340,7 @@ class SME_Structure(Parameters):
                * "whole": Determine one radial velocity for the whole spectrum
             """),
         ("vrad", 0, array(None, float), this, "array of size (nseg,): radial velocity of each segment in km/s"),
+        ("vrad_ok", None, array(None, int), this, "array of size (nseg,): 1 = velocity of the segment measured, 0 = replaced by the mean of the other segments (vrad_flag 'each', Dec 2026)"),
         ("vrad_bounds", (-500, 500), array(2, float), this, "float: radial velocity limits in km/s"),
         ("vrad_loss", "soft_l1", asstr, this, "str: loss function for the radial velocity fit"),
         ("vrad_method", "dogbox", asstr, this, "str: least squares method used in the radial velocity fit"),
