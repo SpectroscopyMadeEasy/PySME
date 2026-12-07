@@ -2,7 +2,7 @@
 import logging
 
 import numpy as np
-from scipy.interpolate import interp1d
+from scipy.interpolate import CubicSpline
 from scipy.ndimage import convolve
 
 logger = logging.getLogger(__name__)
@@ -111,20 +111,39 @@ def tablebroad(w, s, xip, yip):
             Python version
     """
 
-    # Define sizes
-    dsdh = np.abs(np.min(np.diff(xip)))
-    nip = 2 * int(15 / dsdh) + 1  ## profile points
+    # Dec 2026: the profile is sampled at the model pixels. xip is the offset
+    # in Angstrom from the profile centre (SME manual: "relative wavelength"),
+    # converted to pixels with the mean step of w (w is uniform in log lambda,
+    # so this is the step near the middle of the segment); same as IDL
+    # tablebroad. Before, w was not used (the table step was taken as one
+    # model pixel), the cubic interpolation failed outside the table, and the
+    # kernel was reversed before scipy's convolve (which flips it itself), so
+    # asymmetric profiles were mirrored. Outside the table the profile is zero.
+    w = np.asarray(w, dtype=float)
+    s = np.asarray(s, dtype=float)
+    xip = np.asarray(xip, dtype=float).ravel()
+    yip = np.asarray(yip, dtype=float).ravel()
+    ns = s.size
+    if ns < 2 or xip.size < 2:
+        return s
+    dw = (w[-1] - w[0]) / (ns - 1)  # mean model step [A]
+    nhalf = int(np.floor(max(abs(xip[0]), abs(xip[-1])) / dw))
+    nhalf = min(nhalf, ns - 1)  # no wider than the segment
+    if nhalf < 1:
+        return s  # profile within one pixel
 
     # Generate instrumental profile on model pixel scale.
-    x = (
-        np.arange(nip, dtype=float) - (nip - 1) / 2
-    ) * dsdh  # offset in Hamilton pixels
-    ip = interp1d(xip, yip, kind="cubic")(x)
-    # ip = bezier_interp(xip, yip, x)  # spline onto new scale
-    ip = ip[::-1]  # reverse for convolution
+    x = (np.arange(2 * nhalf + 1) - nhalf) * dw  # offsets of model pixels [A]
+    ip = np.zeros_like(x)
+    inside = (x >= xip[0]) & (x <= xip[-1])
+    if not np.any(inside):
+        return s
+    ip[inside] = CubicSpline(xip, yip, bc_type="natural")(x[inside])
+    if np.sum(ip) <= 0:
+        return s
     ip = ip / np.sum(ip)  # ensure unit area
 
-    # Pad spectrum ends to minimize impact of Fourier ringing.
+    # Convolve; the ends are extended with the edge values.
     sout = convolve(s, ip, mode="nearest")
 
     return sout  # return convolved spectrum
