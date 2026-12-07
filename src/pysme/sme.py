@@ -570,7 +570,16 @@ class SME_Structure(Parameters):
 
         self.show_progress_bars = False
 
-        self.meta["object"] = kwargs.get("obs_name", "")
+        # IDL OBS_NAME may be a string array (read as an object array of
+        # bytes): keep a plain str (Dec 2026)
+        obs_name = kwargs.get("obs_name", "")
+        if isinstance(obs_name, np.ndarray):
+            obs_name = [o.decode(errors="replace") if isinstance(o, bytes) else str(o)
+                        for o in obs_name.ravel()]
+            obs_name = " ".join(obs_name)
+        elif isinstance(obs_name, bytes):
+            obs_name = obs_name.decode(errors="replace")
+        self.meta["object"] = obs_name
         try:
             self.linelist = LineList(**kwargs)
         except (KeyError, AttributeError):

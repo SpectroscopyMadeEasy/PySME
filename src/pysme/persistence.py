@@ -17,6 +17,24 @@ from .sme_reader import UnsafeFileError
 logger = logging.getLogger(__name__)
 
 
+def _jsonable(value):
+    """
+    Header values must be JSON types. Structures read from IDL files can hold
+    bytes, or numpy arrays of bytes/objects (IDL strings and string arrays,
+    e.g. OBS_NAME), which the flex JSON encoder cannot write (Dec 2026).
+    Convert those to str / lists of str; everything else is returned as is.
+    """
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    if isinstance(value, np.ndarray) and value.dtype.kind in "OSU":
+        return _jsonable(value.tolist())
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in value.items()}
+    return value
+
+
 def to_flex(sme):
     header = {}
     extensions = {}
@@ -28,7 +46,7 @@ def to_flex(sme):
         elif isinstance(value, FlexExtension):
             extensions[name] = value
         elif value is not None:
-            header[name] = value
+            header[name] = _jsonable(value)
 
     ff = FlexFile(header, extensions)
     return ff
