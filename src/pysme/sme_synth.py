@@ -127,7 +127,9 @@ class SME_DLL:
         Call within ``smelib_session`` covering model/EOS/opacity preparation
         and this diagnostic. Returns per-ray absolute interval contributions,
         source/numerical terms and separate boundaries; see line_depression.
-        Requires the optional native CFLD symbols. Does not run synthesis.
+        Requires the optional native CFLD symbols and a transfer synthesis on
+        the current native state before this call. This method does not run
+        synthesis itself; the public ``contribution_function`` prepares it.
         """
         from .line_depression import NativeLineDepression
         with smelib_session():
