@@ -18,6 +18,8 @@ Stellar parameters describe the star in general and are usually what we want to 
 - `vmic`: The micro-turbulence velocity in km s⁻¹. Describes turbulence on scales **smaller** than the photon mean free path, adding additional line broadening.
 - `vmac`: The macro-turbulence velocity in km s⁻¹. Describes turbulence on scales **larger** than the photon mean free path, also contributing to broadening.
 - `mu`: Limb-angle values ($\mu = \cos\theta$) at which the radiative-transfer calculation is performed. $\mu = 1$ corresponds to disk center, $0$ to the limb.
+  - `mu_dynamic`: If `True`, `mu` is recomputed from the atmosphere's depth grid every time the atmosphere is (re)computed, overwriting whatever `mu` was set to. Requires a spherical (SPH) atmosphere; raises an error at synthesis time for plane-parallel (PP) models. Default `False`, in which case `mu` is used exactly as given.
+  - `nmu_dyn`: `[n_non_grazing, n_grazing]` ray counts used when `mu_dynamic` is `True`; ignored (and never validated) when `mu_dynamic` is `False`. Must be two positive integers with a sum of at most 77 (SMElib's `MUSIZE`), and `n_grazing` at most `ndep - 2`, when actually used, or synthesis raises an error. Default `[15, 15]`.
 
 ## Radial velocity and Continuum
 
@@ -94,6 +96,7 @@ from IDL SME. It is recommend however to use the new variables.
     Mode `0` (the default) uses the Planck source and keeps the historical PySME behavior.
     Mode `1` uses the deprecated continuum-only scattering source.
     Mode `2` is the recommended scattering treatment and includes line opacity and emissivity in the source iteration.
+    With NLTE departure coefficients it needs `sme.nlte.safe_interpolation = True`; otherwise PySME warns and uses the mode `0` source.
 :continuum_scattering_source:
     Deprecated Boolean alias. Setting it to `False` selects mode `0`; setting it to `True` selects mode `1` and emits a deprecation warning.
     New code should set `continuum_scattering_mode`, normally to `2` when scattering is required.
@@ -173,16 +176,46 @@ For more information see [system_info](../concepts/system_info.md).
 
 :gam6: van der Waals scaling factor (usually 1)
 :h2broad: flag determing whether to use H2 broadening or not (usually True)
-:h_stark_convolution:
-    Brackett Stark-profile construction.
-    The default `legacy` mode preserves previous results.
-    Enable the convolution for Br10 and higher with:
+:h_line_profile:
+    Hydrogen line profiles. The default `convolved` (SMElib >= 6.13.22)
+    convolves the broadening mechanisms (Doppler, Stark, radiative, resonance
+    and van der Waals) instead of adding them. `legacy` gives the earlier
+    construction of the profiles:
 
     ```python
-    sme.h_stark_convolution = "convolution"
+    sme.h_line_profile = "legacy"
     ```
 
-    See the [SMElib v6.13.18 Brackett documentation](https://github.com/SpectroscopyMadeEasy/SMElib/blob/v6.13.18/docs/brackett_stark_convolution.md) for its scope and validation.
+    The other corrections in SMElib 6.13.22 (for example the scaling of the
+    Stehlé profiles above their last tabulated density) apply in both modes.
+    The wavelength medium of the hydrogen lines and the hydrogen continuum is
+    taken from `sme.linelist.medium` (`"air"` or `"vac"`); line lists without
+    a medium are taken as air (above 2000 Å), as for VALD.
+:h_tb09:
+    Balmer lines H10–H22: blend the Stehlé & Hutcheon profiles with those of
+    Tremblay & Bergeron (2009) at high densities. Off by default; requires
+    SMElib >= 6.13.23 and the TB09 table (`h_tb09_file`):
+
+    ```python
+    sme.h_tb09 = True
+    sme.h_tb09_file = "/path/to/synspec/data/tremblay.dat"
+    ```
+:h_tb09_window:
+    `(dlo, dhi)` in dex below each line's last tabulated Stehlé density: the
+    TB09 weight rises smoothly (3t² − 2t³) from 0 at `dlo` to 1 at `dhi`.
+    Default `(2.0, 1.5)`.
+:h_tb09_file:
+    Path of the TB09 table as distributed with SYNSPEC (`data/tremblay.dat`,
+    used unchanged), or `None` for `tremblay.dat` in the SMElib data
+    directory. The table is not distributed with PySME: it is `data/tremblay.dat`
+    in the [TLUSTY 208 / SYNSPEC 54 package](https://www.as.arizona.edu/~hubeny/tlusty208-package/tl208-s54.tar.gz)
+    (12 MB archive), also available from P.-E. Tremblay's
+    [model grids](https://warwick.ac.uk/fac/sci/physics/research/astro/people/tremblay/modelgrids/).
+    Cite Tremblay & Bergeron (2009, ApJ 696, 1755) when using it.
+:h_stark_convolution:
+    Deprecated, no effect. SMElib >= 6.13.22 convolves the Stark profiles of
+    all lines computed with HLINOP; use `h_line_profile = "legacy"` for the
+    earlier profiles.
 :accrt:
     Default local line-to-continuum opacity-ratio threshold used to determine
     finite physical line-validity ranges.

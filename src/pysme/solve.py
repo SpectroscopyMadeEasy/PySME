@@ -70,6 +70,12 @@ def _is_abund_parameter(name):
     return str(name).strip().casefold().startswith("abund")
 
 
+def _is_wavelength_parameter(name):
+    """True for the wavelength of a line, 'linelist n wlcent'."""
+    words = str(name).casefold().split()
+    return len(words) == 3 and words[0] == "linelist" and words[2] == "wlcent"
+
+
 def _get_abund_element(name):
     parts = str(name).strip().split()
     if len(parts) < 2 or parts[0].casefold() != "abund":
@@ -93,6 +99,15 @@ def _get_solve_parameter_value(sme, name):
         pattern = sme.abund.get_pattern(type="H=12", raw=True)
         return pattern[sme.abund.elem_dict[element]]
     return sme[name]
+
+
+def _abundance_log_message(sme, name):
+    """The abundance behind a free "abund X" parameter, whose value excludes [M/H]"""
+    element = _get_abund_element(name)
+    message = f"{element} used in synthesis: A = {sme.abund.get_A(element):.4f}"
+    if sme.abund.elem_dict[element] >= 2:
+        message += f", [{element}/M] = {sme.abund.get_xm(element):+.4f}"
+    return message
 
 
 def _set_solve_parameter_value(sme, name, value):
@@ -280,7 +295,9 @@ class SME_Solver:
             for name in self.derived_param.keys():
                 if _is_abund_parameter(name):
                     abund_name = _get_abund_element(name)
-                    sme.abund[abund_name] = self.derived_param[name](sme) - sme.monh
+                    # The callback returns A(X), the abundance used in synthesis.
+                    # set_A leaves H and He unshifted by [M/H].
+                    sme.abund.set_A(abund_name, self.derived_param[name](sme))
                 else:
                     sme[name] = self.derived_param[name](sme)
 
@@ -292,7 +309,7 @@ class SME_Solver:
             for name in self.derived_param.keys():
                 if _is_abund_parameter(name):
                     abund_name = _get_abund_element(name)
-                    derived_value = sme.abund[abund_name] + sme.monh
+                    derived_value = sme.abund.get_A(abund_name)
                 else:
                     derived_value = sme[name]
                 synth_values.append(f"{name}(derived)={_format_log_value(derived_value)}")
@@ -603,6 +620,9 @@ class SME_Solver:
                 step_sizes += [steps[param]]
             elif param.startswith("Abund"):
                 step_sizes += [0.01]
+            elif _is_wavelength_parameter(param):
+                # in A; the step has to be small compared with the line width
+                step_sizes += [0.001]
             elif param.startswith("linelist"):
                 if "excit" in param:
                     step_sizes += [0.001]
@@ -997,6 +1017,12 @@ class SME_Solver:
         # dll.SetLibraryPath()
         # _ = dll.InputLineList(sme.linelist)
 
+        # least_squares stops when a step is below xtol times the size of the
+        # parameters. For a wavelength of 5500 A the default 1e-6 is 5.5 mA.
+        xtol = sme.accxt
+        if any(_is_wavelength_parameter(name) for name in self.parameter_names):
+            xtol = min(xtol, 1e-8)
+
         # Do the heavy lifting
         if self.nparam > 0:
             self.progressbar = tqdm(
@@ -1017,7 +1043,7 @@ class SME_Solver:
                     x_scale=sme.leastsquares_xscale,
                     # These control the tolerance, for early termination
                     # since each iteration is quite expensive
-                    xtol=sme.accxt,
+                    xtol=xtol,
                     ftol=sme.accft,
                     gtol=sme.accgt,
                     verbose=2,
@@ -1064,6 +1090,8 @@ class SME_Solver:
                             _format_log_value(value),
                             _format_log_value(unc),
                         )
+                    if _is_abund_parameter(name):
+                        logger.info("      %s", _abundance_log_message(sme, name))
                 logger.info(
                     "Final %s %s +- %s",
                     "vrad".ljust(10),

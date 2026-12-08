@@ -21,6 +21,10 @@ from . import util
 
 logger = logging.getLogger(__name__)
 
+#: Largest number of missing nodes in a row (along teff, logg or [M/H]) that is
+#: filled from the computed nodes on both sides. Wider holes are not filled.
+MAX_FILL_GAP = 2
+
 
 def _validate_nlte_linelist(linelist, elem, selection):
     """Ensure the line list carries the metadata required for NLTE matching."""
@@ -43,6 +47,15 @@ def _validate_nlte_linelist(linelist, elem, selection):
     else:
         message += f" Requested element: {elem}."
     raise ValueError(message)
+
+class NLTEGridCoverageError(ValueError):
+    """The NLTE grid does not cover the requested stellar parameters or abundance"""
+
+    def __init__(self, message, key=()):
+        super().__init__(message)
+        #:tuple(str): which axes are outside and on which side
+        self.key = key
+
 
 class DirectAccessFile:
     """
@@ -140,9 +153,7 @@ class DirectAccessFile:
             "f8": 5,
             "c4": 6,
             "S": 7,
-            "O": 8,
             "c8": 9,
-            "i8": 10,
             "O": 11,
             "u2": 12,
             "u4": 13,
@@ -277,6 +288,13 @@ class DirectAccessFile:
 
 class Grid:
     """NLTE Grid class that handles all NLTE data reading and interpolation"""
+
+    #: bool: Safer interpolation of the departure coefficients: no extrapolation in the
+    #: stellar parameters (LTE outside the grid), log b interpolated along depth, and
+    #: nodes that were not computed (b = 1 or no record) filled from computed neighbours
+    #: or the cell treated as not covered. Off by default: the interpolation is then as in
+    #: PySME 1.3.0rc4. Set from `sme.nlte.safe_interpolation`.
+    safe_interpolation = False
 
     # @profile
     def __init__(
@@ -529,8 +547,44 @@ class Grid:
         rabund = sel - sfe
         return rabund
 
+    def _clip_to_grid(self, rabund, teff, logg, monh):
+        """Check that the grid covers the target; departure coefficients are
+        never extrapolated in the stellar parameters or the abundance.
+
+        Returns the values clipped to the grid axes. The clipping only absorbs
+        rounding (the axes are stored in single precision).
+
+        Raises
+        ------
+        NLTEGridCoverageError
+            If any value is outside the grid, or is not a number.
+        """
+        axes = (
+            ("[X/Fe]", self._xfe, rabund, 1e-4),
+            ("Teff", self._teff, teff, 1e-2),
+            ("logg", self._grav, logg, 1e-4),
+            ("[M/H]", self._feh, monh, 1e-4),
+        )
+        values, outside, key = [], [], []
+        for name, axis, value, tolerance in axes:
+            low, high = float(np.min(axis)), float(np.max(axis))
+            if not low - tolerance <= value <= high + tolerance:
+                outside.append(
+                    f"{name}={float(value):.4g} (grid: {low:.4g} to {high:.4g})"
+                )
+                key.append(f"{name} {'below' if value < low else 'above'}")
+            values.append(min(max(value, low), high))
+        if outside:
+            raise NLTEGridCoverageError(
+                f"The {self.elem} NLTE grid does not cover {', '.join(outside)}.",
+                tuple(key),
+            )
+        return values
+
     def get(self, abund, teff, logg, monh, atmo):
         rabund = self.scaled_rel_abund(abund)
+        if self.safe_interpolation:
+            rabund, teff, logg, monh = self._clip_to_grid(rabund, teff, logg, monh)
 
         if (len(self.limits) == 0 or not (
             (self.limits["xfe"][0] <= rabund <= self.limits["xfe"][-1])
@@ -541,6 +595,124 @@ class Grid:
             _ = self.read_grid(rabund, teff, logg, monh)
 
         return self.interpolate(rabund, teff, logg, monh, atmo)
+
+    # Nodes without departure coefficients. Grids store b = 1 at every level and
+    # depth for models that were never computed (some grids have no record at
+    # all). Using them as data pulls the coefficients towards LTE without any
+    # message, so such nodes are replaced by values from computed neighbours, or
+    # the cell is declared not covered (see `_fill_missing_nodes`).
+    def _node_array(self, f, g, t, x):
+        """Coefficients of one grid node, or None if the grid has no record"""
+        try:
+            return np.asarray(self.directory[self._keys[f, g, t, x]])
+        except KeyError:
+            return None
+
+    def _node_is_computed(self, f, g, t, x):
+        status = self.__dict__.setdefault("_node_status", {})
+        key = (f, g, t, x)
+        if key not in status:
+            data = self._node_array(f, g, t, x)
+            status[key] = data is not None and not np.all(data == 1)
+        return status[key]
+
+    def _bracket(self, axis, idx):
+        """Computed nodes on both sides of the node `idx` along one axis
+
+        Returns (lower index, upper index, number of missing nodes in a row)
+        or None if there is no computed node on one side within the largest
+        gap that is filled.
+        """
+        found = []
+        for sign in (-1, 1):
+            for step in range(1, MAX_FILL_GAP + 2):
+                other = list(idx)
+                other[axis] += sign * step
+                size = (self._feh, self._grav, self._teff)[axis].size
+                if not 0 <= other[axis] < size:
+                    break
+                if self._node_is_computed(*other):
+                    found.append(other[axis])
+                    break
+        if len(found) != 2:
+            return None
+        lower, upper = found
+        missing = upper - lower - 1
+        return (lower, upper, missing) if missing <= MAX_FILL_GAP else None
+
+    def _fill_estimate(self, f, g, t, x):
+        """Coefficients for a node that was not computed, from computed neighbours
+
+        Linear interpolation of log b between the nearest computed nodes on both
+        sides (b itself where a value is not positive). The direction is teff or
+        logg: the one with fewer missing nodes in a row, the mean of the two if
+        they are equal. [M/H] is used only if neither works.
+
+        Returns None if no direction has at most MAX_FILL_GAP missing nodes.
+        """
+        idx = (f, g, t, x)
+        axes = {"teff": (2, self._teff), "logg": (1, self._grav), "feh": (0, self._feh)}
+        brackets = {n: self._bracket(a, idx) for n, (a, _) in axes.items()}
+        plane = [n for n in ("teff", "logg") if brackets[n] is not None]
+        if plane:
+            fewest = min(brackets[n][2] for n in plane)
+            use = [n for n in plane if brackets[n][2] == fewest]
+        elif brackets["feh"] is not None:
+            use = ["feh"]
+        else:
+            return None
+        estimates = []
+        for name in use:
+            axis, coords = axes[name]
+            lower, upper, _ = brackets[name]
+            weight = (coords[idx[axis]] - coords[lower]) / (coords[upper] - coords[lower])
+            ends = []
+            for end in (lower, upper):
+                other = list(idx)
+                other[axis] = end
+                ends.append(self._node_array(*other).astype(float))
+            if np.all(ends[0] > 0) and np.all(ends[1] > 0):
+                estimates.append(
+                    10 ** ((1 - weight) * np.log10(ends[0]) + weight * np.log10(ends[1]))
+                )
+            else:
+                estimates.append((1 - weight) * ends[0] + weight * ends[1])
+        if len(estimates) == 1:
+            return estimates[0]
+        if all(np.all(e > 0) for e in estimates):
+            return 10 ** np.mean([np.log10(e) for e in estimates], axis=0)
+        return np.mean(estimates, axis=0)
+
+    def set_safe_interpolation(self, value):
+        """Switch the handling of nodes that were not computed; drops the cache if it changes"""
+        value = bool(value)
+        if value != self.safe_interpolation:
+            self.safe_interpolation = value
+            self.limits, self.bgrid = {}, None
+            self._outside = None
+
+    def _fill_missing_nodes(self, x, t, g, f):
+        """Replace the b = 1 and missing nodes of the cached subgrid
+
+        Nodes that can be filled get their estimate. Nodes that cannot (three
+        or more missing in a row, or no computed neighbour) are recorded in
+        `self._outside`; `interpolate` refuses cells that depend on them.
+        """
+        self._outside = np.zeros((len(x), len(t), len(g), len(f)), bool)
+        for i, j, k, l in np.ndindex(*self._outside.shape):
+            idx = (f[l], g[k], t[j], x[i])
+            if self._node_is_computed(*idx):
+                continue
+            estimate = self._fill_estimate(*idx)
+            if estimate is None:
+                self._outside[i, j, k, l] = True
+                continue
+            self.bgrid[:, :, i, j, k, l] = estimate
+            logger.debug(
+                "%s NLTE grid: node Teff=%s, logg=%s, [M/H]=%s has no computed model, "
+                "coefficients filled from computed neighbours",
+                self.elem, self._teff[idx[2]], self._grav[idx[1]], self._feh[idx[0]],
+            )
 
     # @profile
     def read_grid(self, rabund, teff, logg, monh):
@@ -613,6 +785,10 @@ class Grid:
                 warnings.warn(
                     f"Missing Model for element {self.elem}: T={self._teff[t[j]]}, logg={self._grav[g[k]]}, feh={self._feh[f[l]]}, abund={self._xfe[x[i]]:.2f}"
                 )
+        if self.safe_interpolation:
+            self._fill_missing_nodes(x, t, g, f)
+        else:
+            self._outside = None
         mask = np.zeros(self._depth.shape[:-1], bool)
         for i, j, k in itertools.product(f, g, t):
             mask[i, j, k] = True
@@ -920,11 +1096,32 @@ class Grid:
 
         param = [rabund, teff, logg, monh]
         # index of the lower node of the interval containing the target, clipped to
-        # the first/last interval outside the cached nodes (linear extrapolation);
+        # the first/last interval (a target on the highest node);
         iabund, iteff, ilogg, imonh = [
             min(max(int(np.searchsorted(pts, p, side="right")) - 1, 0), max(len(pts) - 2, 0))
             for pts, p in zip(self._points, param)
         ]
+
+        # A cell that depends on a node that is neither computed nor filled is not
+        # covered (nodes with zero weight do not matter)
+        outside = getattr(self, "_outside", None)
+        if outside is not None:
+            weights = []
+            for pts, p, i0 in zip(self._points, param, (iabund, iteff, ilogg, imonh)):
+                if pts.size > 1:
+                    w = (p - pts[i0]) / (pts[i0 + 1] - pts[i0])
+                    weights.append(np.array([1 - w, w]))
+                else:
+                    weights.append(np.array([1.0]))
+            corner = np.einsum("i,j,k,l->ijkl", *weights)
+            cell = outside[iabund : iabund + 2, iteff : iteff + 2, ilogg : ilogg + 2, imonh : imonh + 2]
+            if np.any(cell & (corner > 1e-12)):
+                raise NLTEGridCoverageError(
+                    f"The {self.elem} NLTE grid has no departure coefficients around "
+                    f"Teff={teff:.6g}, logg={logg:.4g}, [M/H]={monh:.4g}: the grid nodes "
+                    f"there were not computed and too many are missing in a row to fill.",
+                    ("nodes not computed",),
+                )
 
         # Interpolate on the grid
         # We only interpolate on the 2**4 points around the requested values
@@ -948,19 +1145,32 @@ class Grid:
             xp = self.depth[imonh + f, ilogg + g, iteff + t, :]
             yp = self.bgrid[l, :, iabund + x, iteff + t, ilogg + g, imonh + f]
             xp = np.log10(xp)
-            grid[x, t, g, f, :, l] = interpolate.interp1d(
-                xp,
-                yp,
-                bounds_error=False,
-                fill_value="extrapolate",
-                kind="cubic",
-            )(target_depth)
+            if self.safe_interpolation:
+                # Outside the depth range of the model, hold the edge value
+                depth = np.clip(target_depth, xp.min(), xp.max())
+                # Departure coefficients can change by many orders of magnitude
+                # between depth points. Interpolating their logarithm keeps them
+                # positive. Zeros (models missing from a grid) stay linear.
+                if np.all(yp > 0):
+                    grid[x, t, g, f, :, l] = 10 ** interpolate.interp1d(
+                        xp, np.log10(yp)
+                    )(depth)
+                else:
+                    grid[x, t, g, f, :, l] = interpolate.interp1d(xp, yp)(depth)
+            else:
+                grid[x, t, g, f, :, l] = interpolate.interp1d(
+                    xp,
+                    yp,
+                    bounds_error=False,
+                    fill_value="extrapolate",
+                    kind="cubic",
+                )(target_depth)
 
         # Check if we need to extrapolate
-        if any(
+        if not self.safe_interpolation and any(
             [t < min(p) or t > max(p) for t, p in zip(target, points) if len(p) > 0]
         ):
-            if self.first_warning:
+            if getattr(self, "first_warning", True):
                 def _format_scalar(value):
                     try:
                         return f"{float(value):.3f}"
@@ -1014,13 +1224,17 @@ class Grid:
             subgrid = subgrid[0]
         elif method == "order":
             for p, t in zip(points, target):
-                grid = interpolate.interp1d(
-                    p,
-                    grid,
-                    axis=0,
-                    bounds_error=False,
-                    fill_value="extrapolate",
-                )(t)
+                if self.safe_interpolation:
+                    # bounds_error: never extrapolate (get() has checked the range)
+                    grid = interpolate.interp1d(p, grid, axis=0, bounds_error=True)(t)
+                else:
+                    grid = interpolate.interp1d(
+                        p,
+                        grid,
+                        axis=0,
+                        bounds_error=False,
+                        fill_value="extrapolate",
+                    )(t)
             subgrid = grid
         return subgrid
 
@@ -1040,6 +1254,11 @@ class NLTE(Collection):
             "array: contains a flag for each line, whether it was calculated in NLTE (True) or not (False)"),
         ("strict", False, asbool, this,
             "bool: if True, raise an error instead of falling back to LTE when requested NLTE data cannot be applied to the current synthesis"),
+        ("safe_interpolation", False, asbool, this,
+            "bool: if True, (1) departure coefficients are never extrapolated in teff, logg, monh or the relative abundance (outside the grid the element is computed in LTE, "
+            "or an error in strict mode), (2) log b is interpolated along depth, (3) nodes of the grids that were not computed (b = 1 at all levels and depths, or no record) are filled "
+            "from computed neighbours (at most 2 missing in a row) and cells that depend on nodes that cannot be filled are treated as outside the grid. "
+            "If False (default) the interpolation is as in PySME 1.3.0rc4"),
         ("solar", None, this, this, "str: defines which default to use as the solar metallicitiies"),
         ("abund_format", "H=12", astype(str), this, "str: which abundance format to use for comparison"),
         ("selection", "energy", oneof("energy", "levels"), this, "str: which selection algorithm to use to match linelist and departure coefficients"),
@@ -1248,7 +1467,20 @@ class NLTE(Collection):
                 )
                 marked_for_removal += [elem]
                 continue
-            bmat = grid.get(sme.abund, sme.teff, sme.logg, sme.monh, sme.atmo)
+            grid.set_safe_interpolation(self.safe_interpolation)
+            try:
+                bmat = grid.get(sme.abund, sme.teff, sme.logg, sme.monh, sme.atmo)
+            except NLTEGridCoverageError as exc:
+                # LTE for this call only. The element stays in the NLTE setup,
+                # so NLTE is applied again once the grid covers the parameters.
+                # Warn once until then, not at every iteration of a fit.
+                if self.strict or getattr(grid, "coverage_warned", None) != exc.key:
+                    self._handle_lte_fallback(
+                        RuntimeError, f"{exc} {elem} is computed in LTE."
+                    )
+                grid.coverage_warned = exc.key
+                continue
+            grid.coverage_warned = None
             if bmat is None or grid.linerefs.size == 0:
                 self._handle_lte_fallback(
                     RuntimeError,

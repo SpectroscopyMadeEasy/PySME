@@ -4,12 +4,14 @@ PySME can be installed through PyPI (recommended; stable release) or from GitHub
 
 ```{admonition} Supported environments:
 - Platforms: Linux, macOS (arm platform only)
-    - PySME 1.3.0 and later provide pre-built macOS wheels for macOS 15 or later.
-    - PySME 1.2.x is the last release series with pre-built wheels for macOS 14.
-    - The x86/Intel platform macOS is not supported anymore, but you can still install v0.6.23, the last supported PySME version, or download [SMElib](https://github.com/SpectroscopyMadeEasy/SMElib) and compile it manually.
-- Windows: supported via WSL2 (install/run PySME inside the Linux subsystem)
+    - PySME 1.2.1, 1.3.0 and later provide pre-built macOS wheels for macOS 15 or later.
+    - PySME 1.2.0 is the last release with pre-built wheels for macOS 14.
+    - Intel (x86_64) macOS: no pre-built wheels are provided. For a current version, build PySME from source (needs a compiler toolchain; not tested in CI), or use the Linux x86_64 wheels in a container, a virtual machine or on a Linux server.
+      v0.6.23 is not recommended: it has an NLTE line-indexing defect (see the [NLTE documentation](../concepts/nlte.md)) and can run code when it loads a `.sme` file.
+- Windows: via WSL2 (install/run PySME inside the Linux subsystem). The 1.3.0 pre-releases from rc2 on also provide a native x64 wheel (see [Native Windows wheel](#native-windows-wheel)).
 - Python versions: 
     - 3.10–3.13.
+    - PySME 1.3 is the last release series that supports Python 3.10.
 ```
 
 ## Set up virtual environment
@@ -39,10 +41,10 @@ pip install pysme-astro
 ```
 
 On macOS arm64, `pip` uses a pre-built wheel only when one matches your Python
-and macOS version. PySME 1.3.0 and later provide pre-built wheels for macOS 15
-or later; PySME 1.2.x is the last release series with pre-built wheels for
-macOS 14. If no compatible wheel is available, it falls back to a source build
-and therefore needs a local compiler toolchain.
+and macOS version. PySME 1.2.1, 1.3.0 and later provide pre-built wheels for
+macOS 15 or later; 1.2.0 is the last release with pre-built wheels for macOS 14.
+If no compatible wheel is available, it falls back to a source build and
+therefore needs a local compiler toolchain.
 
 Install the required build tools with Homebrew before retrying:
 
@@ -52,6 +54,22 @@ brew install gcc cmake ninja
 
 This requirement is for the source-build fallback path. Normal wheel installs
 do not need these tools.
+
+(native-windows-wheel)=
+### Native Windows wheel
+
+From 1.3.0rc2, GitHub releases include a native Windows x64 wheel for
+Python 3.12. It is built and tested in CI. It is not published to PyPI, so
+`pip install pysme-astro` does not install it on Windows. Download the
+`win_amd64.whl` file from the
+[releases page](https://github.com/SpectroscopyMadeEasy/PySME/releases) and
+install it in a Python 3.12 environment:
+
+```powershell
+python -m pip install path\to\pysme_astro-<version>-cp312-cp312-win_amd64.whl
+```
+
+For other Python versions, and for releases without this file, use WSL2.
 
 ### From GitHub source (latest)
 
@@ -153,9 +171,8 @@ The content below to be removed.
 
 ```{warning}
 PySME requires a **pre-compiled C++/Fortran SME library**.
-Wheels are currently provided for Linux and macOS.  
-For Windows, we recommend using **WSL2** (install PySME inside the Linux environment).
-
-- PySME requires the pre-compled C++/Fortran SME library to run. Currently we deliver SME library with Linux and Mac version; for Windows users, we recommend to use WSL and hence the Linux version. 
+Wheels are provided for Linux x86_64 and macOS arm64, and from 1.3.0rc2 also for
+Windows x64 (Python 3.12, GitHub releases only). Otherwise, on Windows use
+**WSL2** (install PySME inside the Linux environment).
 
 ```

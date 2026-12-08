@@ -117,6 +117,8 @@ extensions = [
     "sphinx_math_dollar"
 ]
 
+myst_heading_anchors = 3
+
 myst_enable_extensions =[
     'strikethrough',
     'fieldlist'

@@ -50,9 +50,19 @@ extern "C" const char *SME_DLL SetH2broad(int n, void *arg[]);        /* Set fla
 extern "C" const char *SME_DLL ClearH2broad(int n, void *arg[]);      /* Clear flag for H2 molecule */
 extern "C" const char *SME_DLL SetHlinopWarningMode(int n, void *arg[]); /* Set HLINPROF->HLINOP warning mode */
 extern "C" const char *SME_DLL GetHlinopWarnings(int n, void *arg[]);    /* Return and clear HLINOP fallback warning summary */
+extern "C" const char *SME_DLL SetHydrogenProfileMode(int n, void *arg[]); /* Hydrogen line profiles: 1 convolved (default), 0 earlier */
+extern "C" int SME_DLL GetHydrogenProfileMode();                          /* Current hydrogen line profile mode */
+extern "C" const char *SME_DLL SetHydrogenOccupation(int n, void *arg[]); /* H level occupation probabilities: mode (0 off, 1 on), neutral scale */
+extern "C" int SME_DLL GetHydrogenOccupationMode();                        /* Current occupation-probability mode */
+extern "C" const char *SME_DLL SetWavelengthMedium(int n, void *arg[]);   /* Wavelength medium: "air" or "vac" */
+extern "C" const char *SME_DLL SetHydrogenTB09(int n, void *arg[]);       /* Stehle -> TB09 blending of H10-H22: mode, DLO, DHI, table path */
+extern "C" int SME_DLL GetHydrogenTB09Mode();
+extern "C" const char *SME_DLL GetWavelengthMedium(int n, void *arg[]);   /* "air", "vac" or "unset" */
 extern "C" const char *SME_DLL SetLineInfoMode(int n, void *arg[]);   /* Set handling mode for precomputed line info */
 extern "C" const char *SME_DLL SetAdaptiveTransferGridMode(int n, void *arg[]); /* Select batched/legacy adaptive transfer */
 extern "C" const char *SME_DLL SetContinuumScatteringSourceMode(int n, void *arg[]); /* 0=Planck, 1=continuum J, 2=line-inclusive J */
+/* GetContinuumScatteringCapabilities is resolved at runtime for older libraries. */
+extern "C" const char *SME_DLL GetContinuumScatteringCapabilities(int n, void *arg[]);
 extern "C" int SME_DLL ScatteringFeautrierGreyTest(double epsilon, double tau_max, int ndepth, double *surface_j, double *surface_source);
 extern "C" const char *SME_DLL SetContinuumOpacityGrid(int n, void *arg[]); /* Configure exact/adaptive continuum opacity */
 extern "C" const char *SME_DLL GetContinuumOpacityGridStats(int n, void *arg[]); /* Return continuum-grid counters */
@@ -62,7 +72,11 @@ extern "C" const char *SME_DLL InputLinePrecomputedInfo(int n, void *arg[]); /* 
 extern "C" const char *SME_DLL InputLineList(int n, void *arg[]);     /* Read in line list */
 extern "C" const char *SME_DLL OutputLineList(int n, void *arg[]);    /* Return line list */
 extern "C" const char *SME_DLL UpdateLineList(int n, void *arg[]);    /* Change line list parameters */
+extern "C" const char *SME_DLL UpdateLineList32(int n, void *arg[]);  /* Same, 32-bit line indices */
 extern "C" const char *SME_DLL InputModel(int n, void *arg[]);        /* Read in model atmosphere */
+/* InputModelEx and GetModelInputCapabilities are optional symbols.  The
+ * Python extension resolves them at runtime so this header must not create a
+ * hard link dependency on newer SMElib binaries. */
 extern "C" const char *SME_DLL InputDepartureCoefficients(int n, void *arg[]);
 extern "C" const char *SME_DLL GetDepartureCoefficients(int n, void *arg[]);   /* Get NLTE b's for specific line */
 extern "C" const char *SME_DLL GetNLTEflags(int n, void *arg[]);               /* Get line list NLTE flags */

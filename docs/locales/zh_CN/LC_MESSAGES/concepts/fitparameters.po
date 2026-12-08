@@ -62,6 +62,17 @@ msgid ""
 "e.g. `'3'` for Lithium."
 msgstr ""
 
+msgid ""
+"The best-fit value of `'abund {El}'` in `sme.fitresults.values` is on the "
+"scale of the internal abundance pattern (H=12). For elements heavier than "
+"He this scale does **not** include `[M/H]`: A(El) = value + `sme.monh`, "
+"using the final `sme.monh`. After the fit, `sme.abund.A['El']` gives "
+"A(El), the abundance used in the synthesis."
+msgstr ""
+"`sme.fitresults.values` 中 `'abund {El}'` 的最佳拟合值使用内部丰度模式的标度（H=12）。对于比 He "
+"重的元素，这个标度**不包含** `[M/H]`：A(El) = 该值 + `sme.monh`（取最终的 `sme.monh`）。拟合结束后，"
+"`sme.abund.A['El']` 给出 A(El)，即合成时使用的丰度。"
+
 #: ../../concepts/fitparameters.md:24
 msgid "Linelist"
 msgstr ""

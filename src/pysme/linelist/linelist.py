@@ -15,6 +15,7 @@ from flex.extensions.tabledata import JSONTableExtension
 from scipy import constants
 
 from ..persistence import IPersist
+from ..sme_reader import require_safe_feather
 from ..util import air2vac, vac2air
 
 logger = logging.getLogger(__name__)
@@ -270,6 +271,7 @@ class LineList(IPersist):
                     medium=self.medium,
                 )
                 return_list.cdr_paras = self.cdr_paras
+                self._copy_lineinfo_state(return_list)
                 return return_list
             return self._lines[index].values
         else:
@@ -280,7 +282,14 @@ class LineList(IPersist):
                 self._lines.iloc[index], self.lineformat, medium=self.medium
             )
             return_list.cdr_paras = self.cdr_paras
+            self._copy_lineinfo_state(return_list)
             return return_list
+
+    def _copy_lineinfo_state(self, other):
+        # hydrogen-line settings of the stored line information (pysme.synthesize)
+        for name in ("cdr_paras_h_line_state", "almax_paras_h_line_state"):
+            if name in self.__dict__:
+                setattr(other, name, self.__dict__[name])
 
     def __getattribute__(self, name):
         if name[0] != "_" and name not in dir(self) and name in self._lines:
@@ -662,6 +671,7 @@ class LineList(IPersist):
                 medium = info.get("medium")
                 citation_info = info.get("citation_info", "")
             elif name.endswith("data.feather"):
+                require_safe_feather()
                 b = io.BytesIO(file.read(name))
                 linedata = pd.read_feather(b)
             elif name.endswith("data.json"):

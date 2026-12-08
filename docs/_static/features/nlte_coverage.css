@@ -1,0 +1,39 @@
+/* Interactive NLTE grid coverage map (concepts/nlte.md). Follows the theme of the page. */
+#nlte-coverage{--c-node:#2a78d6;--c-fill1:#e25f2b;--c-fill2:#7a2e8f;--c-full:#d3e3f8;--c-mixed:#fbe0d2;--c-only:#e4e2da;--c-filled:#fde3b0;
+  --c-ink:var(--pst-color-text-base,#222832);--c-muted:var(--pst-color-text-muted,#48566b);margin:1rem 0 1.5rem}
+html[data-theme="dark"] #nlte-coverage{--c-node:#5b9ae6;--c-fill1:#f08555;--c-fill2:#b570c8;--c-full:#21385a;--c-mixed:#4a2c20;--c-only:#35342e;--c-filled:#57431a}
+#nlte-coverage .nc-row{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-bottom:.5rem}
+#nlte-coverage .nc-label{min-width:9.5rem;font-size:.85rem;color:var(--c-muted)}
+#nlte-coverage .btn-group{flex-wrap:wrap}
+/* Own button colours: the theme's primary blue is too bright as a filled button in dark mode. */
+#nlte-coverage{--c-btn-on:#2f5f98;--c-btn-text:#2f5f98;--c-btn-line:#aebdd1}
+html[data-theme="dark"] #nlte-coverage{--c-btn-on:#2c4566;--c-btn-text:#a9bdd6;--c-btn-line:#40516a}
+#nlte-coverage .btn.nc-btn{font-size:.8rem;padding:.2rem .55rem;background:transparent;color:var(--c-btn-text);border:1px solid var(--c-btn-line)}
+#nlte-coverage .btn.nc-btn:hover{border-color:var(--c-btn-text)}
+#nlte-coverage .btn.nc-btn.active{background:var(--c-btn-on);color:#fff;border-color:var(--c-btn-on)}
+html[data-theme="dark"] #nlte-coverage .btn.nc-btn.active{color:#e8eef6}
+#nlte-coverage .btn.nc-btn:focus-visible{outline:2px solid var(--c-btn-text);outline-offset:1px;box-shadow:none}
+/* [M/H] slider with a mark at every grid value */
+#nlte-coverage{--c-slider:#2f5f98}
+html[data-theme="dark"] #nlte-coverage{--c-slider:#6d8cb5}
+#nlte-coverage .nc-slider-row{align-items:flex-start;flex-wrap:nowrap}
+#nlte-coverage .nc-slider{flex:1 1 0;min-width:0;max-width:28rem}
+#nlte-coverage .nc-slider input{display:block;width:100%;margin:.2rem 0;accent-color:var(--c-slider);cursor:pointer}
+#nlte-coverage .nc-ticks{position:relative;height:1.4rem}
+#nlte-coverage .nc-tick{position:absolute;top:0;width:1px;height:5px;background:var(--c-muted)}
+#nlte-coverage .nc-tick span{position:absolute;top:5px;transform:translateX(-50%);font-size:.72rem;color:var(--c-muted)}
+#nlte-coverage .nc-readout{flex:0 0 13.5rem;font-size:.85rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-width:700px){#nlte-coverage .nc-slider-row{flex-wrap:wrap}#nlte-coverage .nc-slider{flex-basis:100%}}
+/* both settings in one grid cell: the cell is as high as the taller one */
+#nlte-coverage .nc-stack{display:grid}
+#nlte-coverage .nc-stack>*{grid-area:1/1;align-self:start;align-content:start}
+#nlte-coverage .nc-grid-stack>*{justify-self:start}
+#nlte-coverage .nc-hidden{visibility:hidden}
+#nlte-coverage .nc-text{margin:.5rem 0;font-size:.9rem}
+#nlte-coverage .nc-legend{display:flex;flex-wrap:wrap;gap:.25rem 1.1rem;font-size:.8rem;color:var(--c-muted);margin-bottom:.4rem}
+#nlte-coverage .nc-legend span{display:inline-flex;align-items:center;gap:.35rem}
+#nlte-coverage svg{display:block;max-width:100%;height:auto}
+#nlte-coverage .nc-plot svg{width:100%;border:1px solid var(--pst-color-border,#d1d5da);border-radius:.25rem}
+#nlte-coverage svg text{fill:var(--c-muted);font-size:12px}
+#nlte-coverage .nc-tip{position:fixed;z-index:1100;display:none;pointer-events:none;white-space:pre;font-size:.75rem;line-height:1.4;padding:.35rem .55rem;border-radius:.25rem;
+  background:var(--pst-color-surface,#f3f4f5);color:var(--c-ink);border:1px solid var(--pst-color-border,#d1d5da)}

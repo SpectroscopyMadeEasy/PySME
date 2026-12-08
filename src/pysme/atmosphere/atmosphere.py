@@ -148,6 +148,34 @@ class Atmosphere(Collection):
         return obj
 
 
+def grid_record_abund(abund, monh, abund_format, solar=None):
+    """Abundances of one record of an atmosphere grid
+
+    The grids store the composition of each model, so [M/H] is already applied
+    to the metals, whereas `Abund` adds `monh` to the metals of its pattern.
+
+    Parameters
+    ----------
+    abund : array
+        abundances as stored in the grid, in `abund_format`
+    monh : float
+        [M/H] of the record
+    abund_format : str
+        abundance format of the grid
+    solar : array, optional
+        abundances of a [M/H] = 0 record of the same grid, the reference of
+        [X/H] and [X/M]. Without it the record is its own reference.
+    """
+    pattern = Abund.fromtype(abund, abund_format, raw=True)
+    pattern[2:] -= monh
+    result = Abund(monh=monh, pattern=pattern, type="H=12")
+    result.type = abund_format
+    if solar is not None:
+        reference = Abund.fromtype(solar, abund_format, raw=True)
+        result._set_reference_metadata(reference, is_solar=True)
+    return result
+
+
 @CollectionFactory
 class AtmosphereGrid(np.recarray):
     """
@@ -205,6 +233,7 @@ class AtmosphereGrid(np.recarray):
         data.source = ""
         data.citation_info = ""
         data.abund_format = "sme"
+        data.solar_abund = None
         data.info = ""
         return data
 
@@ -218,6 +247,7 @@ class AtmosphereGrid(np.recarray):
         self.source = getattr(obj, "source", "")
         self.citation_info = getattr(obj, "citation_info", "")
         self.abund_format = getattr(obj, "abund_format", "sme")
+        self.solar_abund = getattr(obj, "solar_abund", None)
         self.info = getattr(obj, "info", "")
 
     def __reduce__(self):
@@ -256,17 +286,39 @@ class AtmosphereGrid(np.recarray):
         one record is returned"""
         cls = self.__class__
         value = super().__getitem__(key)
+        if isinstance(value, cls) and value.dtype.names is not None:
+            # a selection of records may leave no [M/H] = 0 record
+            value.solar_abund = self._solar_abund()
         if isinstance(value, cls) and value.size == 1:
             value = value[0]
 
         if isinstance(value, (np.record, np.void)):
             kwargs = {s: value[s] for s in value.dtype.names}
+            abund = kwargs.pop("abund")
             kwargs["abund_format"] = self.abund_format
             value = Atmosphere(**kwargs)
+            value.abund = grid_record_abund(
+                abund, value.monh, self.abund_format, self._solar_abund()
+            )
         if isinstance(value, (Atmosphere, cls)):
             for name in self._names:
                 setattr(value, name, getattr(self, name))
         return value
+
+    def _solar_abund(self):
+        """Composition of a [M/H] = 0 model of this grid, or None
+
+        Selections without such a model use the one of the grid they were taken
+        from, `self.solar_abund`.
+        """
+        records = self.view(np.ndarray)
+        if records.dtype.names is not None and records.ndim > 0:
+            for i in np.flatnonzero(np.abs(records["monh"]) < 1e-4):
+                abund = np.array(records["abund"][i], dtype=float)
+                # records that are still being filled in hold no hydrogen yet
+                if abund[0] > 0:
+                    return abund
+        return getattr(self, "solar_abund", None)
 
     def __str__(self):
         return self.source

@@ -21,6 +21,14 @@ Alternatively you can also use the element number, i.e. the charge number,
 instead; e.g. `'3'` for Lithium.
 ```
 
+```{warning}
+The best-fit value of `'abund {El}'` in `sme.fitresults.values` is on the scale
+of the internal abundance pattern (H=12). For elements heavier than He this
+scale does **not** include `[M/H]`: A(El) = value + `sme.monh`, using the
+final `sme.monh`. After the fit, `sme.abund.A['El']` gives A(El), the
+abundance used in the synthesis.
+```
+
 ```{admonition} Linelist
 For linelist parameters use `'linelist {nr} {p}'`, where `'nr'` is the index
 in the linelist and `'p'` is the name of the parameter (e.g. `'gflog'`).

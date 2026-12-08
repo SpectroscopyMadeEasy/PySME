@@ -574,6 +574,14 @@ jobs:
           fi
 
           tag="${GITHUB_REF_NAME}"
+
+          # Only final releases are waited for. Pre-release tags such as v1.3.0rc3 have no
+          # Read the Docs version, and "stable" stays on the newest final release.
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.post[0-9]+)?$ ]]; then
+            echo "${tag} is not a final release: not waiting for tag and stable documentation."
+            exit 0
+          fi
+
           release_commit="${GITHUB_SHA}"
           tag_ready=false
           stable_ready=false
