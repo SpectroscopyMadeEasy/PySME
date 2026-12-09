@@ -10,7 +10,7 @@ Line selection in PySME is controlled in three layers:
 
 1. `linelist_mode`
    - `all`: synthesize with the full line list
-   - `dynamic`: synthesize with a per-segment filtered subset
+   - `dynamic`: synthesize with one filtered subset that covers all segments
    - `auto`: deprecated alias of `dynamic`
 2. `line_select_method`
    - `internal`: no external CDR/ALMAX metadata path
