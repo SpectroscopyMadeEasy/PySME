@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.3.0 - DATE
+## v1.3.0 - 2026-12-09
 
 PySME 1.3 is the last release series that supports Python 3.10.
 
