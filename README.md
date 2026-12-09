@@ -73,7 +73,7 @@ A GUI for PySME is available in its own repository [PySME-GUI](https://github.co
 # Windows
 
 On Windows, PySME runs in WSL2 (install and run PySME inside the Linux subsystem).
-From 1.3.0rc2, GitHub releases also include a native x64 wheel for Python 3.12,
+Starting with 1.3.0, GitHub releases also include a native x64 wheel for Python 3.12,
 which is not published to PyPI; see the
 [installation guide](https://pysme-astro.readthedocs.io/en/latest/getting_started/installation.html).
 

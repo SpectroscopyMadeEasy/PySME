@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.0 - DATE
 
 PySME 1.3 is the last release series that supports Python 3.10.
 
@@ -21,10 +21,11 @@ PySME 1.3 is the last release series that supports Python 3.10.
 
 ### Opt-in features (off by default)
 
-These change results or add calculations, so they are off by default and the
-default behaviour of this version does not change. The dynamical mu-spacing and
-the safer NLTE interpolation are meant to become defaults in the next major
-version; for the spherical transfer on optical depth this is not decided.
+These change results or add calculations. They are off by default, so the
+default results do not change. Dynamical mu-spacing and safe NLTE interpolation
+are planned as defaults in a later version, and the release notes of that
+version will say so. For spherical RT on optical depth and coherent
+continuum scattering, no default is decided.
 
 | Feature | Switch |
 | --- | --- |
@@ -147,11 +148,10 @@ version; for the spherical transfer on optical depth this is not decided.
 - Deprecated `h_stark_convolution`; it has no effect, since SMElib v6.13.22
   convolves the Stark profiles of all hydrogen lines computed with HLINOP.
   Setting it to `"convolution"` logs a warning.
-- `sme.abund["X"]` and `sme["abund X"]`, reading and writing, are to be retired
-  in favor of `sme.abund.A`, `.xh` and `.xm` (or `.pattern`): they read A(X)
-  including [M/H] but write the value without it. From PySME 1.4.0 they will
-  emit a `FutureWarning`, and they will not become errors before 1.6.0. Fit
-  parameter names such as `"abund Ca"` stay.
+- `sme.abund["X"]` and `sme["abund X"]`, reading and writing, will be retired in
+  a future version in favor of `sme.abund.A`, `.xh` and `.xm` (or `.pattern`):
+  they read A(X) including [M/H] but write the value without it. Fit parameter
+  names such as `"abund Ca"` stay.
 - Deprecated `continuum_scattering_source` in favor of
   `continuum_scattering_mode`, and deprecated continuum-scattering mode `1` in
   favor of mode `2`.
@@ -166,10 +166,10 @@ version; for the spherical transfer on optical depth this is not decided.
   because they use `sme.abund`. An atmosphere embedded in a file saved earlier
   keeps the old values; an atmosphere from a grid is recomputed at the next
   synthesis. Reported by Jess Kocher.
-- Central depths of hydrogen lines (the `central_depth` column used by the
-  `cdr` line selection) were wrong, for example 0.92 instead of 0.63 for H beta
-  in a 4500 K giant; fixed in SMElib 6.13.25. With the default `almax` line
-  selection the spectra are unchanged.
+- SMElib reported wrong central depths for hydrogen lines, for example 0.92
+  instead of 0.63 for H beta in a 4500 K giant; fixed in SMElib 6.13.25. Spectra
+  are unchanged: the default `almax` line selection does not use central
+  depths, and the `cdr` selection sets the depth of H I lines to 1.
 - `solve(..., derived_param=...)` with an abundance key: a derived He abundance
   was shifted by `-monh` (at `monh = -2`, requesting `A(He) = 10.93` gave
   12.93), so results with a derived He and nonzero `monh` were wrong. The log
@@ -238,8 +238,8 @@ version; for the spherical transfer on optical depth this is not decided.
   the grid were extrapolated. Results at interior points with both bracketing
   nodes cached are unchanged by this fix. Added regression tests.
 - New option `sme.nlte.safe_interpolation`, off by default so that results do not
-  change (the interpolation is then as in 1.3.0rc4); it is meant to become the
-  default in the next major version. With `sme.nlte.safe_interpolation = True`:
+  change. It is planned as the default in a later version. With
+  `sme.nlte.safe_interpolation = True`:
     - Departure coefficients are not extrapolated in `teff`, `logg`, `monh` or
       the relative abundance. Outside the grid of an element, that element is
       computed in LTE with a warning, and `sme.nlte.strict = True` raises an
