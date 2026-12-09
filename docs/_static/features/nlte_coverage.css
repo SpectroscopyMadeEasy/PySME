@@ -29,7 +29,6 @@ html[data-theme="dark"] #nlte-coverage{--c-slider:#6d8cb5}
 #nlte-coverage .nc-stack>*{grid-area:1/1;align-self:start;align-content:start}
 #nlte-coverage .nc-grid-stack>*{justify-self:start}
 #nlte-coverage .nc-hidden{visibility:hidden}
-#nlte-coverage .nc-text{margin:.5rem 0;font-size:.9rem}
 #nlte-coverage .nc-legend{display:flex;flex-wrap:wrap;gap:.25rem 1.1rem;font-size:.8rem;color:var(--c-muted);margin-bottom:.4rem}
 #nlte-coverage .nc-legend span{display:inline-flex;align-items:center;gap:.35rem}
 #nlte-coverage svg{display:block;max-width:100%;height:auto}

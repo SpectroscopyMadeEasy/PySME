@@ -90,11 +90,10 @@ reported value, not to A(X). Functions given as
 
 ## Older forms
 
-`sme.abund["X"]` and `sme["abund X"]` are to be retired. They read the abundance
-including `monh`, but write the value without it, so assigning what you just read
-changes the abundance by `monh`. From PySME 1.4.0 they will emit a
-`FutureWarning`, and they will not become errors before 1.6.0. Fit parameter
-names such as `"abund Ca"` stay.
+`sme.abund["X"]` and `sme["abund X"]` will be retired in a future version. They
+read the abundance including `monh`, but write the value without it, so assigning
+what you just read changes the abundance by `monh`. Fit parameter names such as
+`"abund Ca"` stay.
 
 | Older form | Replace by |
 | --- | --- |

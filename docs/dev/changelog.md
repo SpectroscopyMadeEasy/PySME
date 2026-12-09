@@ -13,6 +13,37 @@ Detailed per-release changes are maintained on GitHub Releases:
 - Use the Git tags list for older historical versions.
 - Keep this page concise, focused on major milestones and migration notes.
 
+## v1.3.0
+
+Two changes affect default spectra the most. See the
+[release notes](https://github.com/SpectroscopyMadeEasy/PySME/releases) and
+[](../features/index.md) for all of them.
+
+- Hydrogen lines come from HLINOP, and the broadening mechanisms are convolved
+  instead of added. Set `sme.h_line_profile = "legacy"` to
+  [restore the earlier profiles](../advance/how-to.md#how-to-restore-the-earlier-hydrogen-line-profiles).
+- The first ionization energy of Nb is corrected. Abundances from Nb I lines
+  rise by roughly 0.1 to 0.15 dex for 4500 to 6500 K.
+
+New options, off until you enable them:
+
+- dynamical mu-spacing: `sme.mu_dynamic = True`
+- spherical RT on the optical-depth scale (needs SMElib 6.13.25):
+  `sme.atmo.geom = "SPH"` and `sme.atmo.depth = "TAU"`
+- safe NLTE interpolation: `sme.nlte.safe_interpolation = True`
+- coherent continuum scattering: `sme.continuum_scattering_mode = 2`; with NLTE
+  it also needs safe interpolation and SMElib 6.13.25.
+
+GitHub releases include native Windows x64 wheels for Python 3.12.
+
+In your scripts:
+
+- Set abundances with `sme.abund.A`, `.xh` or `.xm`. The older forms
+  `sme.abund["X"]` and `sme["abund X"]` will be retired in a future version.
+- Old `.sme` files with a Feather line list, and `.npy` and `.npz` files, need
+  `SME_Structure.load(..., allow_pickle=True)`. Use it only for files you trust.
+- Python 3.10 is supported in 1.3, the last series that does.
+
 ## v1.2.1 and v1.3.0rc3
 
 - Security: loading a `.sme` file no longer runs code named in the file.

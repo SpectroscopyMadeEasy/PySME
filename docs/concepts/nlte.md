@@ -45,12 +45,12 @@ For each grid model, we first interpolate the departure coefficients to the
 depth scale of the model atmosphere (see [](atmosphere)). We then perform linear
 interpolation to the stellar parameters and the abundance we want to model.
 
-### Safe interpolation (opt-in)
+### Safe interpolation (off by default)
 
-By default the interpolation is as in PySME 1.3.0rc4: a cubic spline through
-the coefficients along depth, linear extrapolation outside the grid in `teff`,
-`logg`, `monh` and the relative abundance, and use of grid nodes that were never
-computed as if they were data. These can give negative coefficients, use values
+By default PySME interpolates the coefficients along depth with a cubic spline,
+extrapolates linearly outside the grid in `teff`, `logg`, `monh` and the
+relative abundance, and uses grid nodes that were never computed as if they
+were data. These can give negative coefficients, use values
 the grid does not provide, or pull the coefficients towards LTE without a
 message. The option
 
@@ -58,8 +58,8 @@ message. The option
 sme.nlte.safe_interpolation = True
 ```
 
-changes three things. It is off by default so that results do not change, and
-it is meant to become the default in the next major version.
+changes three things. It is off by default and planned as the default in a later
+version.
 
 ```{raw} html
 <link rel="stylesheet" href="../_static/features/nlte_coverage.css">
@@ -68,42 +68,27 @@ it is meant to become the default in the next major version.
 <script src="../_static/features/nlte_coverage.js"></script>
 ```
 
-[Coherent continuum scattering](../advance/how-to.md#how-to-include-coherent-continuum-scattering-in-the-continuum-source)
-(`continuum_scattering_mode = 2`) can be used with NLTE only when this option is on.
+With the option on, PySME does the following.
 
 - **No extrapolation.** If `teff`, `logg`, `monh` or the relative abundance is
   outside the grid, the element is computed in LTE (see
   [](#fallback-behaviour-and-strict-mode)).
-- **Logarithm along depth.** The logarithm of the departure coefficients is
-  interpolated linearly to the depth scale of the model atmosphere. Departure
-  coefficients can change by many orders of magnitude between depth points, and
-  this keeps them positive. Outside the depth range of the grid model, the value
-  at its edge is used.
-- **Nodes that were not computed.** The NLTE grids contain nodes where no model
-  was computed (the MARCS atmosphere does not exist there, for example hot stars
-  of low gravity). Most grids store `b = 1` at every level and depth for them;
-  some have no record at all. These are fill values, not data.
-    - A missing node with at most 2 missing nodes in a row along `teff` or `logg`
-      (along `monh` only if neither works) is filled by interpolating the
-      logarithm of the coefficients between the nearest computed nodes on both
-      sides. If `teff` and `logg` both work, the direction with fewer missing
-      nodes is used, and the mean of the two if they are equal.
-    - A cell of the grid with a missing node that cannot be filled (3 or more
-      missing in a row, or no computed node on one side) is not covered: the
-      element is computed in LTE, as outside the grid. Nodes that carry no weight
-      at the requested point do not count.
+- **Log b along depth.** PySME interpolates the logarithm of the departure
+  coefficients to the depth scale of the model atmosphere. The coefficients can
+  change by many orders of magnitude between depth points, and unlike the cubic
+  spline of the default, this will not produce negative values.
+- **Holes in the HR diagram.** Some grid nodes have no MARCS model (for example
+  hot stars of low gravity) and hold `b = 1` or no record. PySME now fills a
+  hole of up to 2 missing nodes in a row from its computed neighbours. Where it
+  cannot, the element is computed in LTE, as outside the grid.
 
-Here "computed" means that the node holds coefficients other than all ones. The
-filling is applied while a part of the grid is read into memory and does not
-change the grid file. The positions of the missing nodes are the same for all
-elements on the nodes they share; the Kiel diagram above shows them.
-
-We then use the linelist to find only the relevant transitions in the grid,
-and pass the departure coefficients for each line to the C library.
+[Coherent continuum scattering](../advance/how-to.md#how-to-include-coherent-continuum-scattering-in-the-continuum-source)
+(`continuum_scattering_mode = 2`) can be used with NLTE only when this option is on.
 
 ## Line-list indexing during NLTE synthesis
 
-PySME keeps the user's Python line list unchanged during synthesis. SMElib may
+PySME keeps all rows of the user's Python line list, in their order, during
+synthesis, and can add or update metadata columns such as `nlte_flag`. SMElib may
 discard transitions with unsupported ionization stages and stores the retained
 transitions in a compact internal line list. PySME maps indices from the
 original or dynamically selected Python line-list view to this compact SMElib
@@ -179,7 +164,7 @@ This LTE fallback currently happens in cases such as:
 - the line list is short-format VALD data and therefore lacks the level metadata required for NLTE matching
 - an element was requested for NLTE, but no usable NLTE lines were matched for that element in the current line list
 - with `sme.nlte.safe_interpolation = True`: the effective temperature, gravity, metallicity or relative abundance is outside the NLTE grid of an element
-- with `sme.nlte.safe_interpolation = True`: the requested point lies in a cell of the grid that depends on a node that was not computed and could not be filled (see [](#safe-interpolation-opt-in))
+- with `sme.nlte.safe_interpolation = True`: the requested point lies in a cell of the grid that depends on a node that was not computed and could not be filled (see [](#safe-interpolation-off-by-default))
 
 In the last case only the current synthesis uses LTE. The element stays in
 `sme.nlte`, and NLTE is applied again once the grid covers the parameters. The

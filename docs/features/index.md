@@ -2,13 +2,13 @@
 
 ## At a glance
 
-| Feature | How to switch it on | In 1.3 | Planned as default in the next major version |
+| Feature | How to switch it on | Default in 1.3 | Will it become the default? |
 | --- | --- | --- | --- |
-| [Safe NLTE interpolation](#safe-nlte-interpolation) | `sme.nlte.safe_interpolation = True` | off | yes |
-| [Dynamical mu-spacing](#dynamical-mu-spacing) | `sme.mu_dynamic = True` | off | yes |
-| [Spherical transfer on optical depth](#spherical-transfer-on-optical-depth) | `sme.atmo.geom = "SPH"` and `sme.atmo.depth = "TAU"` | off | not decided |
+| [Safe NLTE interpolation](#safe-nlte-interpolation) | `sme.nlte.safe_interpolation = True` | off | planned |
+| [Dynamical mu-spacing](#dynamical-mu-spacing) | `sme.mu_dynamic = True` | off | planned |
+| [Spherical RT on optical depth](#spherical-rt-on-optical-depth) | `sme.atmo.geom = "SPH"` and `sme.atmo.depth = "TAU"` | off | not decided |
 | [Coherent continuum scattering](#coherent-continuum-scattering) | `sme.continuum_scattering_mode = 2` (with NLTE also safe interpolation) | off | not decided |
-| [Hydrogen line profiles](#hydrogen-line-profiles) | nothing: already the default | **on** | |
+| [Hydrogen line profiles](#hydrogen-line-profiles) | nothing: already the default | **on** | — |
 
 ## Safe NLTE interpolation
 
@@ -25,23 +25,24 @@ sme.nlte.safe_interpolation = True
 ```{image} ../_static/features/nlte_safe_interpolation.png
 :class: only-light
 :alt: Computed and filled nodes of the NLTE grids
-:target: ../concepts/nlte.html#safe-interpolation-opt-in
+:target: ../concepts/nlte.html#safe-interpolation-off-by-default
 ```
 
 ```{image} ../_static/features/nlte_safe_interpolation_dark.png
 :class: only-dark
 :alt: Computed and filled nodes of the NLTE grids
-:target: ../concepts/nlte.html#safe-interpolation-opt-in
+:target: ../concepts/nlte.html#safe-interpolation-off-by-default
 ```
 
-[How it works](../concepts/nlte.md#safe-interpolation-opt-in)
+[How it works](../concepts/nlte.md#safe-interpolation-off-by-default)
 
 ## Dynamical mu-spacing
 
-For spherical atmospheres, PySME can place the rays from the depth grid of each
-model, with a set of grazing rays through the thin outer shell. The fixed rays
-mostly miss that shell, and their error jumps with log g. Contributed by Jess
-Kocher.
+PySME computes the stellar flux from intensities along a set of representative
+rays across the disc. By default these are seven fixed rays. In an extended
+atmosphere they sample the outer layers too sparsely, which causes errors of
+about 1% in the flux. Dynamical mu-spacing uses 30 rays by default and puts more
+of them near the limb, at the layers of each model. Contributed by Jess Kocher.
 
 ```python
 sme.mu_dynamic = True
@@ -62,7 +63,7 @@ sme.nmu_dyn = [15, 15]   # core and grazing rays (default)
 
 [How to enable dynamical mu-spacing](../advance/how-to.md#how-to-enable-dynamical-mu-spacing)
 
-## Spherical transfer on optical depth
+## Spherical RT on optical depth
 
 Spherical atmospheres can now be given to the radiative transfer on the optical
 depth scale at 5000 Å, as plane-parallel ones already could. It needs SMElib
@@ -78,16 +79,16 @@ sme.atmo.depth = "TAU"
 ```{image} ../_static/features/sph_tau.png
 :class: only-light
 :alt: A giant synthesized in spherical geometry on the RHOX and on the TAU scale
-:target: ../concepts/atmosphere.html#spherical-transfer-on-optical-depth
+:target: ../concepts/atmosphere.html#spherical-rt-on-optical-depth
 ```
 
 ```{image} ../_static/features/sph_tau_dark.png
 :class: only-dark
 :alt: A giant synthesized in spherical geometry on the RHOX and on the TAU scale
-:target: ../concepts/atmosphere.html#spherical-transfer-on-optical-depth
+:target: ../concepts/atmosphere.html#spherical-rt-on-optical-depth
 ```
 
-[Configuration and limits](../concepts/atmosphere.md#spherical-transfer-on-optical-depth)
+[Configuration and limits](../concepts/atmosphere.md#spherical-rt-on-optical-depth)
 
 ## Coherent continuum scattering
 
@@ -125,8 +126,8 @@ sme.abund.A["Ca"] = 4.71
 sme.abund.xm["Mg"] = 0.40
 ```
 
-The older forms `sme.abund["X"]` and `sme["abund X"]` will emit a warning from
-PySME 1.4.0.
+The older forms `sme.abund["X"]` and `sme["abund X"]` will be retired in a future
+version.
 
 [How to set abundances](../fundamentals/abund.md)
 
@@ -154,6 +155,10 @@ mechanisms convolved instead of added. Lines without Stehlé tables change most.
 - The first ionization energy of Nb is corrected (6.759 eV instead of
   6.879 eV). Abundances from Nb I lines rise by roughly 0.1–0.15 dex for
   4500–6500 K.
+- The atomic weights of Yb (170.040 to 173.040) and Pa (230.040 to 231.036) are
+  corrected, which narrows their lines slightly. For Yb II 3694 Å and Yb I
+  3988 Å in a solar model with 1 km/s microturbulence, the normalized flux
+  changes by at most 0.005.
 - Loading a `.sme` file no longer runs code named in the file; some old files
   need `allow_pickle=True`.
 - Fitting the wavelength of a line, and synthesis with a line list that is not
@@ -164,4 +169,4 @@ mechanisms convolved instead of added. Lines without Stehlé tables change most.
 - Native Windows x64 wheels (Python 3.12), attached to the GitHub releases. See
   [installation](../getting_started/installation.md#native-windows-wheel).
 
-The complete list is in the [release notes](../dev/changelog.md).
+The complete list is in the [release notes](https://github.com/SpectroscopyMadeEasy/PySME/releases).
