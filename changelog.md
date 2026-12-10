@@ -112,7 +112,13 @@ version; for the spherical transfer on optical depth this is not decided.
   because SMElib treats a `SPH` model as given on the RHOX scale.
 - A compact storage format for NLTE departure coefficient grids, with the
   converter `python -m pysme.nlte_compact SOURCE TARGET [--verify]`. PySME
-  reads original and compact grids. The default download links are unchanged.
+  reads original and compact grids.
+- The default download links of the NLTE grids of 17 elements point to the
+  compact versions (4.7 GB in total instead of 95 GB), with the original grids
+  as a fallback.
+- Where a data file is available from several servers, PySME tests their speed
+  and downloads from the fastest one. `data.preferred_mirror` in the
+  configuration file chooses a server instead.
 - Native Windows x64 wheels (Python 3.12), built and tested in CI and attached
   to GitHub releases. They are not published to PyPI. On Windows, PySME sets the
   C runtime's `LC_CTYPE` to UTF-8 before SMElib opens files, so paths with

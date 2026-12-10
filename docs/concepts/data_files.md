@@ -28,6 +28,7 @@ Edit `~/.sme/config.json` and set the data paths you want:
   "data.nlte_grids": "/path/to/pysme/nlte_grids",
   "data.cache.atmospheres": "/path/to/pysme/atmospheres/cache",
   "data.cache.nlte_grids": "/path/to/pysme/nlte_grids/cache",
+  "data.preferred_mirror": "",
   "data.pointers.atmospheres": "datafiles_atmospheres.json",
   "data.pointers.nlte_grids": "datafiles_nlte.json"
 }
@@ -44,6 +45,14 @@ Notes:
   - a metadata object with `url` and optional validation fields
   - a full URL (`https://...` or `file://...`)
 - Absolute URLs are tried as written and are not joined with `data.file_servers`.
+- If the first targets of a file have the same `md5`, they are copies of one file
+  on different servers. Before the first download PySME reads up to 1 MB from
+  each (at most 3 s per server) and tries the fastest first. The result is kept
+  for the rest of the Python session, and nothing is tested if one of the copies
+  has already been downloaded.
+- To skip this test, set `data.preferred_mirror` to `"nadc"`, `"zenodo"`,
+  `"uppsala"` or part of a server name. The other copies are still used if that
+  server fails.
 - This allows mixed-source fallbacks such as `NADC -> Uppsala -> Zenodo` in a single pointer list.
 - In the current PySME defaults, Uppsala is configured as the path-compatible mirror in `data.file_servers`, while NADC and Zenodo are usually referenced as explicit URLs in the pointer files.
 - Validation fields apply to the downloadable object itself, not to any later unpacked file. For example, a `.grd.gz` pointer validates the downloaded `.grd.gz` payload, and a `.tar.gz` pointer validates the downloaded tarball.
@@ -99,8 +108,12 @@ compressed with zlib. All other entries are copied unchanged. How much smaller a
 grid becomes depends on how much of its content is repeated.
 
 PySME versions without compact grid support cannot read these files; they fail
-with `KeyError` because the `models` entry is absent. The default download links
-are not changed and still point to grids in the original format.
+with `KeyError` because the `models` entry is absent.
+
+For H, Li, C, N, O, Na, Mg, Al, Si, S, K, Ca, Ti, Mn, Fe, Cu and Ba, the default
+download links point to compact versions of the grids
+(<https://doi.org/10.5281/zenodo.24801209>; see its `README.md` for the papers to
+cite). The links to the original grids are kept as a fallback.
 
 ### Converting a grid
 
