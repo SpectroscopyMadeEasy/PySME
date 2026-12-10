@@ -17,6 +17,7 @@ from scipy.constants import speed_of_light
 from scipy.interpolate import interp1d
 from scipy.interpolate import CubicSpline
 from scipy.ndimage import convolve
+from scipy.signal import fftconvolve
 from tqdm import tqdm
 from scipy.spatial.distance import cdist
 
@@ -773,6 +774,38 @@ def _load_mask_and_ranges_from_compressed(full_path, wlcent, n_lines_total):
 
     return mask_full, line_range_s, line_range_e
 
+# Kernels with at least this many points are convolved by FFT in integrate_flux.
+# The macroturbulence kernel has 10 sigma points on each side and the direct
+# convolution grows with its length, so this is where the time goes at vmac > 0.
+_FFT_CONVOLVE_MIN_KERNEL = 64
+
+
+def _convolve_nearest(values, kernel):
+    """Same as scipy.ndimage.convolve(values, kernel, mode="nearest"), by FFT for long kernels.
+
+    The FFT is used for 1-d input and an odd-length kernel of at least
+    _FFT_CONVOLVE_MIN_KERNEL points; the edges are extended with the first and last
+    value, as mode="nearest" does. The two agree up to rounding errors (about
+    1e-15 for intensities of order one). Input with NaN or inf is convolved
+    directly: the FFT would spread one bad point over the whole array.
+    """
+    values = np.asarray(values)
+    kernel = np.asarray(kernel)
+    if (
+        values.ndim != 1
+        or kernel.ndim != 1
+        or kernel.size < _FFT_CONVOLVE_MIN_KERNEL
+        or kernel.size % 2 == 0
+        or not np.isfinite(values).all()
+    ):
+        return convolve(values, kernel, mode="nearest")
+    half = kernel.size // 2
+    padded = np.concatenate(
+        [np.full(half, values[0]), values, np.full(half, values[-1])]
+    )
+    return fftconvolve(padded, kernel, mode="valid")
+
+
 class Synthesizer:
     def __init__(self, config=None, lfs_atmo=None, lfs_nlte=None, dll=None):
         self.config, self.lfs_atmo, self.lfs_nlte = setup_lfs(
@@ -1223,7 +1256,7 @@ class Synthesizer:
                 # Convolve the intensity profile with the rotational velocity kernel for this
                 # annulus. Pad each end of the profile with as many points as are in the
                 # convolution kernel. This reduces Fourier ringing.
-                yfine = convolve(yfine, rkern, mode="nearest")
+                yfine = _convolve_nearest(yfine, rkern)
 
             # Calculate projected sigma for radial and tangential velocity distributions.
             muval = mu[isort[imu]]  # current value of mu
@@ -1262,7 +1295,7 @@ class Synthesizer:
 
             # Convolve the total flux profiles, again padding the spectrum on both ends to
             # protect against Fourier ringing.
-            yfine = convolve(yfine, mkern, mode="nearest")
+            yfine = _convolve_nearest(yfine, mkern)
 
             # Add contribution from current annulus to the running total.
             if tdnlteH:

@@ -1,5 +1,45 @@
 # Changelog
 
+## v1.3.1 - 2026-12-10
+
+Bug-fix release. Synthesized spectra are the same as in 1.3.0 (to about 4e-15 in
+normalized flux where the new FFT convolution is used). **Fits of NLTE
+abundances can give different results.**
+
+### Fixed
+
+- The automatic bounds of a free abundance of an NLTE element were shifted by
+  `-[M/H]` (since 1.0.2). At [M/H] = -2 a fit could not go below [X/Fe] = 0, and
+  results stuck at that limit. Fits of NLTE abundances with [M/H] far from 0 that
+  end at a bound should be repeated. Reported by Pontus Strand.
+- After `solve`, `sme.fitresults.chisq`, `sme.fitresults.residuals` and the
+  uncertainties derived from them did not include `sme.telluric`, although the
+  fit minimised the residuals with it: with a telluric spectrum set they were
+  wrong (reduced chi-square about 10 times too large in a test with a 15 % deep
+  telluric line, and the fit uncertainties about 3 times too large). They now
+  come from `result.fun` at the returned parameters. Without a telluric spectrum
+  the results are unchanged in the cases we tested. Reported by Henrik Jönsson.
+- When `least_squares` stops on a trial step that it rejects, `sme.synth`,
+  `sme.cont`, `sme.vrad` and `sme.cscale` belonged to that rejected step.
+  `solve` now synthesizes once more at the returned parameters in that case.
+- A NaN pixel in the observed spectrum no longer adds a zero to
+  `sme.fitresults.residuals`, which had one element more than there were fitted
+  pixels.
+- `ValdFile.save` wrote the abundances in the H=12 format and without [M/H],
+  while VALD files, and PySME when reading them, use the SME format with [M/H]
+  included. The abundances of a saved line list were wrong when read back.
+  Spectra synthesized with PySME were not affected.
+
+### Performance
+
+- `Synthesizer.integrate_flux` convolves the intensities with the macroturbulence
+  and rotation kernels by FFT when the kernel has 64 points or more, instead of
+  the direct sum of `scipy.ndimage.convolve`. The edges are treated as before
+  (`mode="nearest"`). For a 4200 K giant with `vmac = 5`, dynamical mu-spacing
+  (30 rays) and 21 segments of 16 Å, a synthesis went from 40 s to 5 s; the
+  saving grows with vmac and the number of rays. Syntheses with `vmac = 0` and
+  `vsini = 0` do not change. Suggested by Henrik Jönsson (#72).
+
 ## v1.3.0 - 2026-12-09
 
 PySME 1.3 is the last release series that supports Python 3.10.
