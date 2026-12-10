@@ -83,10 +83,6 @@ def _get_abund_element(name):
     return parts[1].capitalize()
 
 
-def _uses_metallicity_scaled_pattern(sme, element):
-    return sme.abund.elem_dict[element] >= 2 and sme.monh is not None
-
-
 def _get_solve_parameter_value(sme, name):
     """Return parameter value in the solver's internal scale.
 
@@ -113,12 +109,6 @@ def _abundance_log_message(sme, name):
 def _set_solve_parameter_value(sme, name, value):
     """Write parameter value using the solver's internal scale."""
     sme[name] = value
-
-
-def _to_pattern_abundance_bound(sme, element, value):
-    if _uses_metallicity_scaled_pattern(sme, element):
-        return value - sme.monh
-    return value
 
 
 class VariableNumber(np.lib.mixins.NDArrayOperatorsMixin):
@@ -181,6 +171,8 @@ class SME_Solver:
         self._smelib_state_prepared = False
         self._latest_residual = None
         self._latest_jacobian = None
+        # Parameter vector that sme.synth, sme.cont, sme.vrad and sme.cscale belong to
+        self._synth_param = None
         self.restore = restore
         self.f_scale = 0.2
         # For displaying the progressbars
@@ -356,6 +348,8 @@ class SME_Solver:
         else:
             if self._prepare_abundance_synthesis:
                 self._smelib_state_prepared = True
+            if update:
+                self._synth_param = np.array(param, dtype=float)
 
         segments = Synthesizer.check_segments(sme, segments)
 
@@ -550,12 +544,13 @@ class SME_Solver:
                     fname = sme.nlte.grids[element]
                     fname = self.lfs_nlte.get(fname)
                     grid = DirectAccessFile(fname)
+                    # The grid axis is [X/Fe] and the free parameter is the
+                    # abundance pattern value, which does not include [M/H]
+                    zero = solar[element]  # pattern value at [X/Fe] = 0
+                    if element not in ("H", "Fe"):
+                        zero += _get_solve_parameter_value(sme, "abund Fe") - solar["Fe"]
                     available = grid["abund"]
-                    xmin, xmax = available.min(), available.max()
-                    xmin += solar[element]
-                    xmax += solar[element]
-                    xmin = _to_pattern_abundance_bound(sme, element, xmin)
-                    xmax = _to_pattern_abundance_bound(sme, element, xmax)
+                    xmin, xmax = zero + available.min(), zero + available.max()
                     if xmin == xmax:
                         xmin -= 1
                         xmax += 1
@@ -724,9 +719,9 @@ class SME_Solver:
         sme.fitresults.covariance = covar
         sme.fitresults.gradient = result.grad
         sme.fitresults.derivative = result.jac
-        sme.fitresults.residuals = (
-            (sme.spec[segments] - sme.synth[segments]) / sme.uncs[segments]
-        )[sme.mask_line[segments]]
+        # result.fun holds (synth * telluric - spec) / uncs at result.x, the
+        # quantity that least_squares minimised
+        sme.fitresults.residuals = -np.asarray(result.fun).ravel()
         sme.fitresults.chisq = np.sum(sme.fitresults.residuals ** 2) / (
             result.fun.size - len(self.parameter_names)
         )
@@ -984,7 +979,9 @@ class SME_Solver:
 
         # Get constant data from sme structure
         for seg in segments:
-            sme.mask[seg, sme.uncs[seg] == 0] = MASK_VALUES.BAD
+            # Same pixels as the synthesis rejects, before the fit counts them
+            bad = (sme.uncs[seg] == 0) | ~np.isfinite(sme.spec[seg])
+            sme.mask[seg, bad] = MASK_VALUES.BAD
         mask = sme.mask_line[segments]
         spec = sme.spec[segments][mask]
         uncs = sme.uncs[segments][mask]
@@ -1031,6 +1028,20 @@ class SME_Solver:
             self.progressbar_jacobian = tqdm(
                 desc="Jacobian", total=len(p0), disable=not util.show_progress_bars
             )
+            residual_kwargs = {
+                "bounds": bounds,
+                "segments": segments,
+                "step_sizes": step_sizes,
+                "method": sme.leastsquares_jac,
+                "linelist_mode": linelist_mode,
+                "smelib_lineinfo_mode": smelib_lineinfo_mode,
+                "line_precompute_database": line_precompute_database,
+                "cdr_database": cdr_database,
+                "cdr_create": cdr_create,
+                "keep_line_opacity": keep_line_opacity,
+                "vbroad_expend_ratio": vbroad_expend_ratio,
+            }
+            self._synth_param = None
             with print_to_log():
                 res = least_squares(
                     self._residuals,
@@ -1048,19 +1059,7 @@ class SME_Solver:
                     gtol=sme.accgt,
                     verbose=2,
                     args=(sme, spec, uncs, mask),
-                    kwargs={
-                        "bounds": bounds,
-                        "segments": segments,
-                        "step_sizes": step_sizes,
-                        "method": sme.leastsquares_jac,
-                        "linelist_mode": linelist_mode,
-                        "smelib_lineinfo_mode": smelib_lineinfo_mode,
-                        "line_precompute_database": line_precompute_database,
-                        "cdr_database": cdr_database,
-                        "cdr_create": cdr_create,
-                        "keep_line_opacity": keep_line_opacity,
-                        "vbroad_expend_ratio": vbroad_expend_ratio,
-                    },
+                    kwargs=residual_kwargs,
                 )
                 # The jacobian is altered by the loss function
                 # This lets us keep the original for our uncertainty estimate
@@ -1070,6 +1069,22 @@ class SME_Solver:
             self.progressbar_jacobian.close()
             for i, name in enumerate(self.parameter_names):
                 _set_solve_parameter_value(sme, name, res.x[i])
+            if self._synth_param is None or not np.array_equal(
+                self._synth_param, res.x
+            ):
+                # least_squares can stop on a trial step that it then rejects,
+                # and returns the previous point. sme.synth, sme.cont, sme.vrad
+                # and sme.cscale belong to the rejected trial, so synthesise
+                # once more at the returned parameters.
+                iteration = self.iteration
+                residuals = self._residuals(
+                    res.x, sme, spec, uncs, mask, **residual_kwargs
+                )
+                self.iteration = iteration
+                if sme.cscale_type == "mcmc":
+                    # The MCMC continuum differs every time, so report the
+                    # residuals of the spectrum that is returned
+                    res.fun = residuals
             sme = self.update_fitresults(sme, res, segments)
             logger.debug("Reduced chi square: %.3f", sme.fitresults.chisq)
             try:

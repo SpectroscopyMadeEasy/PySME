@@ -330,6 +330,33 @@ def test_save_reload_long_subset_updates_header(tmp_path):
     assert np.allclose(reloaded.wlcent, subset.wlcent)
 
 
+@pytest.mark.parametrize("monh", [None, -2.0])
+def test_save_reload_keeps_abundances(tmp_path, monh):
+    linelist = ValdFile(join(dirname(__file__), "extract_stellar.lin"))
+    if monh is not None:  # None: the abundances read from the file
+        linelist.abund = Abund(monh=monh, pattern="solar")
+
+    path = tmp_path / "abund.lin"
+    linelist.save(path, overwrite=True)
+    reloaded = ValdFile(path)
+
+    for element in ("He", "C", "Na", "Fe"):
+        assert reloaded.abund.get_A(element) == pytest.approx(linelist.abund.get_A(element), abs=0.01)
+
+
+def test_save_reload_keeps_abundances_of_a_he_rich_mixture(tmp_path):
+    linelist = ValdFile(join(dirname(__file__), "extract_stellar.lin"))
+    linelist.abund = Abund(monh=0.0, pattern="solar")
+    linelist.abund.A["He"] = 14.5  # a hydrogen number fraction of 0.003
+
+    path = tmp_path / "he_rich.lin"
+    linelist.save(path, overwrite=True)
+    reloaded = ValdFile(path)
+
+    for element in ("He", "C", "Fe"):
+        assert reloaded.abund.get_A(element) == pytest.approx(linelist.abund.get_A(element), abs=0.01)
+
+
 def test_save_reload_short_subset_updates_header(tmp_path):
     linelist = ValdFile(join(dirname(__file__), "testcase1.lin"))
     subset = linelist[:5]
