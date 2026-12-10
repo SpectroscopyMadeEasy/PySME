@@ -50,7 +50,7 @@ such as `sme.abund.monh = ...` are rejected as ambiguous. Use the public
 `sme.monh = ...` setter to explicitly request a new grid interpolation, or
 construct a fresh grid atmosphere.
 
-## Spherical transfer on optical depth
+## Spherical RT on optical depth
 
 ```{image} ../_static/features/sph_tau.png
 :class: only-light

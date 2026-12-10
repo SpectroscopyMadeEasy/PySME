@@ -293,8 +293,9 @@ class Grid:
     #: bool: Safer interpolation of the departure coefficients: no extrapolation in the
     #: stellar parameters (LTE outside the grid), log b interpolated along depth, and
     #: nodes that were not computed (b = 1 or no record) filled from computed neighbours
-    #: or the cell treated as not covered. Off by default: the interpolation is then as in
-    #: PySME 1.3.0rc4. Set from `sme.nlte.safe_interpolation`.
+    #: or the cell treated as not covered. Off by default: the interpolation then extrapolates
+    #: linearly in the stellar parameters and uses a cubic spline along depth.
+    #: Set from `sme.nlte.safe_interpolation`.
     safe_interpolation = False
 
     #: header of a compact grid (pysme.nlte_compact), None for the original format
@@ -1277,7 +1278,7 @@ class NLTE(Collection):
             "bool: if True, (1) departure coefficients are never extrapolated in teff, logg, monh or the relative abundance (outside the grid the element is computed in LTE, "
             "or an error in strict mode), (2) log b is interpolated along depth, (3) nodes of the grids that were not computed (b = 1 at all levels and depths, or no record) are filled "
             "from computed neighbours (at most 2 missing in a row) and cells that depend on nodes that cannot be filled are treated as outside the grid. "
-            "If False (default) the interpolation is as in PySME 1.3.0rc4"),
+            "If False (default) the interpolation extrapolates linearly in the stellar parameters and uses a cubic spline along depth."),
         ("solar", None, this, this, "str: defines which default to use as the solar metallicitiies"),
         ("abund_format", "H=12", astype(str), this, "str: which abundance format to use for comparison"),
         ("selection", "energy", oneof("energy", "levels"), this, "str: which selection algorithm to use to match linelist and departure coefficients"),

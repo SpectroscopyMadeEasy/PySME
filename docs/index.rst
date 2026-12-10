@@ -5,10 +5,10 @@ Version: |release|
 
 .. admonition:: New in PySME 1.3
 
-   Safer NLTE grid interpolation, dynamical mu-spacing and spherical transfer
-   on optical depth, all switched off by default, and new hydrogen line
-   profiles. See :doc:`features/index` for what is new, how to switch it on and
-   what changes your results.
+   New hydrogen line profiles, used by default. Three more options are
+   available when you switch them on: safer NLTE interpolation, dynamical
+   mu-spacing, and spherical RT on optical depth. See
+   :doc:`features/index` for more details.
 
 .. admonition:: NLTE correctness notice: v0.4.151–v1.1.0
    :class: warning
@@ -59,6 +59,7 @@ PySME is its modern Python front-end: a wrapper around the original C++/Fortran 
    fundamentals/index
    advance/index
    concepts/index
+   reference/index
    dev/index
 
 Citation
