@@ -83,10 +83,6 @@ def _get_abund_element(name):
     return parts[1].capitalize()
 
 
-def _uses_metallicity_scaled_pattern(sme, element):
-    return sme.abund.elem_dict[element] >= 2 and sme.monh is not None
-
-
 def _get_solve_parameter_value(sme, name):
     """Return parameter value in the solver's internal scale.
 
@@ -113,12 +109,6 @@ def _abundance_log_message(sme, name):
 def _set_solve_parameter_value(sme, name, value):
     """Write parameter value using the solver's internal scale."""
     sme[name] = value
-
-
-def _to_pattern_abundance_bound(sme, element, value):
-    if _uses_metallicity_scaled_pattern(sme, element):
-        return value - sme.monh
-    return value
 
 
 class VariableNumber(np.lib.mixins.NDArrayOperatorsMixin):
@@ -550,12 +540,13 @@ class SME_Solver:
                     fname = sme.nlte.grids[element]
                     fname = self.lfs_nlte.get(fname)
                     grid = DirectAccessFile(fname)
+                    # The grid axis is [X/Fe] and the free parameter is the
+                    # abundance pattern value, which does not include [M/H]
+                    zero = solar[element]  # pattern value at [X/Fe] = 0
+                    if element not in ("H", "Fe"):
+                        zero += _get_solve_parameter_value(sme, "abund Fe") - solar["Fe"]
                     available = grid["abund"]
-                    xmin, xmax = available.min(), available.max()
-                    xmin += solar[element]
-                    xmax += solar[element]
-                    xmin = _to_pattern_abundance_bound(sme, element, xmin)
-                    xmax = _to_pattern_abundance_bound(sme, element, xmax)
+                    xmin, xmax = zero + available.min(), zero + available.max()
                     if xmin == xmax:
                         xmin -= 1
                         xmax += 1
