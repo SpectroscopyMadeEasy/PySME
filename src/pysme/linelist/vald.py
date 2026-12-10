@@ -786,11 +786,16 @@ class ValdFile(LineList):
         # Only for extract_stellar: add model and abund
         if self.valdtype == 'extract_stellar':
             list_save_content.append(f"'{self.atmo}',")
-            pattern = self.abund.get_pattern(type="H=12")
+            # As VALD writes them and parse_abund reads them: "sme" format
+            # with [M/H] included
+            pattern = self.abund(type="sme")
             abund_text = ''
             count = 1
             for ele in pattern.keys():
-                abund_text += f"'{ele:<2}:{pattern[ele]:6.2f}',"
+                # H is a number fraction here, the others are logarithms. It is
+                # small in a He-rich mixture and must not round to zero.
+                fmt = "6.4g" if ele == "H" else "6.2f"
+                abund_text += f"'{ele:<2}:{pattern[ele]:{fmt}}',"
                 if ele == 'He' or (count-2) % 6 == 0:
                     abund_text += '\n'
                 count += 1
