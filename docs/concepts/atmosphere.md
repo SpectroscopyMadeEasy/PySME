@@ -25,7 +25,8 @@ The atmopshere object has the following fields:
 |`source`|Filename of the atmosphere grid|see [lfs](lfs.md)|
 |`depth`|The depth scale to use for calculations.|`RHOX` or `TAU`|
 |`interp`|The depth scale to use for interpolation.|`RHOX` or `TAU`|
-|`geom`|The geometry of the atmosphere.|Plane Parallel `'PP'` or Spherical `'SPH'`|
+|`geom`|The geometry of the atmosphere, see [Geometry](#geometry).|`None` (default, automatic), plane-parallel `'PP'` or spherical `'SPH'`|
+|`geom_auto`|`True` if `geom` was chosen by the last grid interpolation|Boolean|
 |`method`|The method to use for interpolation|`'grid'` for a model grid or `'embedded'` if only a single atmosphere is given|
 |`interpolation_monh`|The `[M/H]` coordinate used for the most recent grid interpolation|Float or `None`|
 |`rhox`|Mass column at each tabulated depth in the atmosphere|[$\mathrm{g~cm^{-2}}$]|
@@ -49,6 +50,34 @@ of silently replacing it with a second interpolation. Direct in-place changes
 such as `sme.abund.monh = ...` are rejected as ambiguous. Use the public
 `sme.monh = ...` setter to explicitly request a new grid interpolation, or
 construct a fresh grid atmosphere.
+
+## Geometry
+
+`sme.atmo.geom` chooses which models of the grid are used, and with them the
+geometry of the radiative transfer.
+
+|`geom`|Models used from the grid|Radiative transfer|
+|:---:|:---:|:---:|
+|`None` (default)|all|spherical if every model used in the interpolation is spherical, otherwise plane-parallel|
+|`"PP"`|plane-parallel only|plane-parallel|
+|`"SPH"`|spherical only|spherical|
+
+With `None` the geometry is chosen again at every interpolation, so it can change
+during a fit that crosses from one kind of model to the other. After an
+interpolation `sme.atmo.geom` shows the geometry of the model and
+`sme.atmo.geom_auto` is `True`. Setting `sme.atmo.geom` yourself fixes it.
+
+With `sme.mu_dynamic = True`, which needs a spherical model, set
+`sme.atmo.geom = "SPH"`. Otherwise a fit of log g can stop where the grid changes
+from spherical to plane-parallel models.
+
+Not every grid has both kinds of model everywhere. In `marcs2014.sav` the giants
+are spherical only, so `"PP"` fails for them, while `"SPH"` extrapolates from the
+giants when asked for a dwarf.
+
+The default grid, `marcs2012.sav`, is treated as plane-parallel throughout. Its
+models up to log g = 3.5 are in fact the spherical MARCS models with the radius
+and height removed. Use `marcs2014.sav` to compute them in spherical geometry.
 
 ## Spherical RT on optical depth
 
