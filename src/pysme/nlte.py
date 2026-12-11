@@ -292,8 +292,9 @@ class Grid:
     #: bool: Safer interpolation of the departure coefficients: no extrapolation in the
     #: stellar parameters (LTE outside the grid), log b interpolated along depth, and
     #: nodes that were not computed (b = 1 or no record) filled from computed neighbours
-    #: or the cell treated as not covered. Off by default: the interpolation is then as in
-    #: PySME 1.3.0rc4. Set from `sme.nlte.safe_interpolation`.
+    #: or the cell treated as not covered. Off by default: the interpolation then extrapolates
+    #: linearly in the stellar parameters and uses a cubic spline along depth.
+    #: Set from `sme.nlte.safe_interpolation`.
     safe_interpolation = False
 
     # @profile
@@ -440,7 +441,15 @@ class Grid:
                 self.selection = "levels"
 
     def _matching_cache_key(self, sme):
-        base = id(sme.linelist._lines)
+        table = sme.linelist._lines
+        # The keys identify a table by its id, which Python can give to a new
+        # table once the old one is gone. So hold on to the table, and forget
+        # the matches when another one comes.
+        if table is not getattr(self, "_matched_table", None):
+            self._match_cache.clear()
+            self._active_match_key = None
+            self._matched_table = table
+        base = id(table)
         if "use_indices" in sme.linelist._lines.columns:
             use_indices = np.asarray(sme.linelist["use_indices"], dtype=bool)
             packed = np.packbits(use_indices, bitorder="little").tobytes()
@@ -1258,7 +1267,7 @@ class NLTE(Collection):
             "bool: if True, (1) departure coefficients are never extrapolated in teff, logg, monh or the relative abundance (outside the grid the element is computed in LTE, "
             "or an error in strict mode), (2) log b is interpolated along depth, (3) nodes of the grids that were not computed (b = 1 at all levels and depths, or no record) are filled "
             "from computed neighbours (at most 2 missing in a row) and cells that depend on nodes that cannot be filled are treated as outside the grid. "
-            "If False (default) the interpolation is as in PySME 1.3.0rc4"),
+            "If False (default) the interpolation extrapolates linearly in the stellar parameters and uses a cubic spline along depth."),
         ("solar", None, this, this, "str: defines which default to use as the solar metallicitiies"),
         ("abund_format", "H=12", astype(str), this, "str: which abundance format to use for comparison"),
         ("selection", "energy", oneof("energy", "levels"), this, "str: which selection algorithm to use to match linelist and departure coefficients"),
@@ -1382,6 +1391,20 @@ class NLTE(Collection):
             raise exc_type(f"{message} Strict NLTE mode forbids LTE fallback.")
         logger.warning("%s", message)
 
+    def _skip_without_lines(self, grid, elem):
+        """No line of the current line list is in the NLTE grid of elem.
+
+        There is nothing to correct in this call. The element stays in the NLTE
+        setup, because a later line list may have its lines.
+        """
+        # Warn once, not for every part of a split line list or every iteration
+        if self.strict or not getattr(grid, "no_lines_warned", False):
+            self._handle_lte_fallback(
+                RuntimeError,
+                f"No {elem} NLTE lines found in this line list.",
+            )
+        grid.no_lines_warned = True
+
     # @profile
     def update_coefficients(self, sme, dll, lfs_nlte, line_index_map=None):
         """pass departure coefficients to C library;
@@ -1452,20 +1475,13 @@ class NLTE(Collection):
             logger.info("Running in NLTE: %s", ", ".join(self.elements))
 
         # Call each element to update and return its set of departure coefficients
-        marked_for_removal = []
         for elem in self.elements:
             # Call function to retrieve interpolated NLTE departure coefficients
             # the abundances for NLTE are handled in the H-12 format
             grid = self.get_grid(sme, elem, lfs_nlte)
 
             if not np.any(grid.iused):
-                # No lines are found for this element
-                # remove it from the elements after this loop
-                self._handle_lte_fallback(
-                    RuntimeError,
-                    f"No {elem} NLTE lines found, removing it from NLTE calculations.",
-                )
-                marked_for_removal += [elem]
+                self._skip_without_lines(grid, elem)
                 continue
             grid.set_safe_interpolation(self.safe_interpolation)
             try:
@@ -1482,11 +1498,7 @@ class NLTE(Collection):
                 continue
             grid.coverage_warned = None
             if bmat is None or grid.linerefs.size == 0:
-                self._handle_lte_fallback(
-                    RuntimeError,
-                    f"No {elem} NLTE lines found, removing it from NLTE calculations.",
-                )
-                marked_for_removal += [elem]
+                self._skip_without_lines(grid, elem)
                 continue
             else:
                 # Put corrections into the nlte_b matrix, don't cache the data
@@ -1507,8 +1519,6 @@ class NLTE(Collection):
                                 # SMElib and was removed during line-list import.
                                 continue
                         dll.InputDepartureCoefficients(bmat[:, lr], smelib_index)
-        for elem in marked_for_removal:
-            self.remove_nlte(elem)
 
         return sme
 

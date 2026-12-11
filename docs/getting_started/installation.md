@@ -8,7 +8,7 @@ PySME can be installed through PyPI (recommended; stable release) or from GitHub
     - PySME 1.2.0 is the last release with pre-built wheels for macOS 14.
     - Intel (x86_64) macOS: no pre-built wheels are provided. For a current version, build PySME from source (needs a compiler toolchain; not tested in CI), or use the Linux x86_64 wheels in a container, a virtual machine or on a Linux server.
       v0.6.23 is not recommended: it has an NLTE line-indexing defect (see the [NLTE documentation](../concepts/nlte.md)) and can run code when it loads a `.sme` file.
-- Windows: via WSL2 (install/run PySME inside the Linux subsystem). The 1.3.0 pre-releases from rc2 on also provide a native x64 wheel (see [Native Windows wheel](#native-windows-wheel)).
+- Windows: via WSL2 (install/run PySME inside the Linux subsystem). PySME 1.3.0 and later also provide a native x64 wheel (see [Native Windows wheel](#native-windows-wheel)).
 - Python versions: 
     - 3.10–3.13.
     - PySME 1.3 is the last release series that supports Python 3.10.
@@ -58,7 +58,7 @@ do not need these tools.
 (native-windows-wheel)=
 ### Native Windows wheel
 
-From 1.3.0rc2, GitHub releases include a native Windows x64 wheel for
+Starting with 1.3.0, GitHub releases include a native Windows x64 wheel for
 Python 3.12. It is built and tested in CI. It is not published to PyPI, so
 `pip install pysme-astro` does not install it on Windows. Download the
 `win_amd64.whl` file from the
@@ -171,7 +171,7 @@ The content below to be removed.
 
 ```{warning}
 PySME requires a **pre-compiled C++/Fortran SME library**.
-Wheels are provided for Linux x86_64 and macOS arm64, and from 1.3.0rc2 also for
+Wheels are provided for Linux x86_64 and macOS arm64, and from 1.3.0 also for
 Windows x64 (Python 3.12, GitHub releases only). Otherwise, on Windows use
 **WSL2** (install PySME inside the Linux environment).
 

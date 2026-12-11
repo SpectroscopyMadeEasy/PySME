@@ -262,7 +262,7 @@ def test_update_coefficients_raises_in_strict_mode_when_nlte_lines_missing(monke
         sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
 
 
-def test_update_coefficients_default_mode_removes_element_when_nlte_lines_missing(monkeypatch, caplog):
+def test_update_coefficients_default_mode_keeps_element_when_nlte_lines_missing(monkeypatch, caplog):
     sme = make_minimum_structure()
     sme.nlte.set_nlte("Ca", "marcs2012p_t1.0_Ca.grd")
     sme.nlte.first = True
@@ -273,9 +273,11 @@ def test_update_coefficients_default_mode_removes_element_when_nlte_lines_missin
 
     with caplog.at_level("WARNING"):
         sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
+        sme.nlte.update_coefficients(sme, dll, lfs_nlte=None)
 
-    assert "No Ca NLTE lines found" in caplog.text
-    assert "Ca" not in sme.nlte.elements
+    assert caplog.text.count("No Ca NLTE lines found") == 1
+    assert "Ca" in sme.nlte.elements
+    assert sme.nlte.grids["Ca"] == "marcs2012p_t1.0_Ca.grd"
 
 
 class _FakeLineList:

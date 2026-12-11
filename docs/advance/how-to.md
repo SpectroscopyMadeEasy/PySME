@@ -20,7 +20,7 @@ older continuum-only scattering approximation, is deprecated. The Boolean
 selects mode `0`, while `True` selects deprecated mode `1` and warns.
 
 With NLTE departure coefficients, mode `2` also needs the
-[safe NLTE interpolation](../concepts/nlte.md#safe-interpolation-opt-in) and
+[safe NLTE interpolation](../concepts/nlte.md#safe-interpolation-off-by-default) and
 SMElib 6.13.25:
 
 ```py
@@ -69,7 +69,7 @@ accurate than LTE.
 By default, PySME uses the `mu` values you set on `sme.mu` (or the class
 default) exactly as given. To instead have PySME recompute `mu` from the
 atmosphere's depth grid every time the atmosphere is (re)computed, enable
-the opt-in switch before synthesis:
+the option before synthesis:
 
 ```py
 from pysme.synthesize import synthesize_spectrum
@@ -87,10 +87,12 @@ maximum SMElib's radiative transfer accepts (`MUSIZE`), and `n_grazing`
 may not exceed `ndep - 2` for an atmosphere with `ndep` depth points;
 larger requests raise a `ValueError` before synthesis starts.
 
-The default `[15, 15]` keeps the continuum-normalized spectrum within about
-0.1% of a fully converged calculation across the red giant branch (MARCS
-models from logg 3 down to -0.5), at roughly 10% more runtime than
-`[10, 10]`. The non-grazing rays mostly set the absolute flux level, which
+In windows with weak lines, the default `[15, 15]` keeps the
+continuum-normalized spectrum within about 0.1% of a fully converged
+calculation across the red giant branch (MARCS models from logg 3 down to
+-0.5), at roughly 10% more runtime than `[10, 10]`. In windows with strong
+lines or TiO bands, cool giants (logg 0 and below) can differ by 1% or more at
+some pixels. The non-grazing rays mostly set the absolute flux level, which
 continuum normalization absorbs; the grazing rays shape the lines and
 matter more the more extended the atmosphere is. Increase either count if
 you need higher accuracy.
@@ -179,11 +181,14 @@ $\chi^2$ roughness.
 Since PySME 1.3 hydrogen lines are computed with Paul Barklem's HLINOP/HLINPROF
 code with the broadening mechanisms convolved. The earlier construction added
 them, which gave line profiles with an area above one for lines without Stehlé
-tables (Brackett and higher series). To reproduce earlier results:
+tables (Brackett and higher series). To use the earlier construction:
 
 ```python
 sme.h_line_profile = "legacy"   # default: "convolved"
 ```
+
+This restores the earlier hydrogen line profiles only. Other changes in 1.3,
+such as the Nb ionization energy, still apply.
 
 ```{image} ../_static/features/hydrogen_br11.png
 :class: only-light
@@ -205,7 +210,7 @@ from pysme.synthesize import Synthesizer
 sme = SME_Structure()
 # Define stellar parameters
 sme.teff, sme.logg, sme.monh, sme.vmic = 5777, 4.485, 0, 1.46
-# Select atmosphere source; optional, default is MARCS models ('marcs2014.sav')
+# Select atmosphere source; optional, the default is 'marcs2012.sav'
 # Available options are listed in https://pysme-astro.readthedocs.io/en/latest/concepts/lfs.html
 sme.atmo.source = 'marcs2014.sav'
 synthesizer = Synthesizer()
@@ -266,13 +271,11 @@ citation_info='\n                @ARTICLE{2008A&A...486..951G,\n                
 
 ## How to update central depth and line range
 
-Two new parameters for each line, central depth and line range, are added to PySME since 0.4.189. 
+Two new parameters for each line, central depth and line range, are added to PySME since 0.4.189.
 
-Central depth is the line depth **before** any kind of boradening.
-It should **not** be used as an indicator of how deep a line is in the final synthetic spectra, since actual line depth also depands on the broadning mechanisms.
-However, it can be used for screnning out the weak lines in the line list, thus acclerating the synthesis speed.
+Central depth is the depth of a line at its centre, computed for the line alone from the model atmosphere. It includes the line's own broadening (thermal, microturbulent and damping), but not rotational, macroturbulent or instrumental broadening. It is not the depth of the line in the final synthetic spectrum, which also depends on those. You can use it to drop weak lines from the line list and so speed up the synthesis.
 
-Line range indicates the wavelength range where a line has contribution, and it can be used to select the revelant lines for the synthetic wavelength, also for acclerating the synthesis speed.
+Line range is the wavelength range where a line contributes. You can use it to select the lines that are relevant for the synthesized wavelengths, which also speeds up the synthesis.
 
 These parameters can be calculated as follow:
 
@@ -426,8 +429,7 @@ Then `sme.linelist` becomes:
 ```
 
 The last three columns are the central depth, start and end wavelength of line range.
-The function calculated these parameters for each line in a batch of 2000 lines (`sme.cdr_N_line_chunk`), in parallel (`sme.cdr_parallel`) of 10 (`sme.cdr_n_jobs`) jobs. 
-These vairalbes can be modified to change the behaviour of the function.
+The function calculates these parameters for the lines in chunks of 2000 (`sme.line_select_chunk_size`). By default it runs serially. Set `sme.line_select_parallel = True` to run in parallel; `sme.line_select_n_jobs` sets the number of processes (default: the number of CPU cores, at most one per chunk).
 
 The variable `sme.linelist.cdr_paras` will also be updated to an array of [Teff, logg, monh, vmic] used for running `update_cdr`.
 
@@ -435,40 +437,39 @@ The variable `sme.linelist.cdr_paras` will also be updated to an array of [Teff,
 
 The synthesis of long spectra, i.e., a spectra covering a wide wavelength range (>100AA) or a spectra divided into many chunks but still cover a wide wavelength range, would be a bit tricky.
 
-The deafult synthesis mode of PySME takes all the lines in the `linelist` into account to synthesize the spectra, thus the synthesis takes a long time.
-To make it even worse, the synthesis is repeated for each segment, thus if we have 10 segment covering from 3000-9000AA, all the lines (including those in ~9000AA) will be used for the first segment (3000-3600AA), and the total time cost is 10 times longer than just using one segment to cover the whole range.
+The default synthesis mode of PySME passes all the lines in the `linelist` to SMElib for every segment. Lines far from a segment cost much less than the lines inside it, but a long line list still slows every segment. With `linelist_mode='dynamic'` only the lines near the segments are used. The first call computes the line metadata; later calls, for example in a fit, reuse it.
 
-This situation can be improved by using the central depth and line range parameters to select the relevant lines for each segment, by simply adding `linelist_mode='dynamic'` in `synthesize_spectrum`:
+To select the relevant lines instead, add `linelist_mode='dynamic'` in `synthesize_spectrum`. Set the resolving power `sme.ipres`, since the line selection uses it:
 
 ```py
+import numpy as np
+from pysme.sme import SME_Structure
 from pysme.synthesize import synthesize_spectrum
 
+# line_list: a VALD line list that covers this wavelength range
 sme = SME_Structure()
 sme.teff, sme.logg, sme.monh, sme.vmic, sme.vmac, sme.vsini = 5777, 4.0, 0.07, 1.86, 0, 9.61
+sme.ipres = 47000  # resolving power of the instrument
 sme.wave = np.arange(3000, 6000, 0.02).reshape(-1, 100)
 sme.linelist = line_list
 sme.nlte.set_nlte('Na')
-sme.cdr_depth_thres = 0.1
 sme = synthesize_spectrum(sme, linelist_mode='dynamic')
 ```
 
 `linelist_mode='auto'` is still accepted as a deprecated compatibility alias
 and maps to `linelist_mode='dynamic'`.
 
-The detailed explanaiton of what `linelist_mode='dynamic'` triggers is as follow:
+`linelist_mode='dynamic'` does the following:
 
-1. If the `sme.linelist.cdr_paras` is None (means `update_cdr` hasn't run for it), or either the Teff, logg, monh and vmic (optional) in `sme.linelist.cdr_paras` differ from the input parameters by 250K, 0.5, 0.5 or 1 (you can change these parameter in `sme.linelist.cdr_paras_thres` as a dictionary), then run `update_cdr` under current input stellar parameters.
-2. Find the beginning and ending wavelength of each segment, wbeg and wend. 
-3. For each segment, only input the lines with:
-    - `central_depth` > sme.cdr_depth_thres (default 0), and 
-    - `line_range_s` <= wend + del_wav + line_margin, and 
-    - `line_range_e` >= wbeg - del_wav - line_margin
-4. Finish the synthesis.
+1. It needs per-line metadata: the line ranges, and either the ALMAX ratio (`sme.line_select_method = 'almax'`, the default) or the central depth (`'cdr'`). PySME computes missing metadata, and recomputes it when Teff, logg, [M/H] or vmic differ by at least 250 K, 0.5, 0.5 or 1 km/s from the values used for it. These limits are in `sme.line_select_stale_thres`.
+2. It marks the strong lines: those with an ALMAX ratio of at least `sme.line_select_almax_threshold` (default `None`, which means `sme.accrt`), or, for `'cdr'`, the lines that remain after weak lines are dropped with `sme.line_select_cdr_strength_thres` (default 0.001).
+3. It keeps the strong lines whose range overlaps at least one segment. Each segment is widened by a factor of `vbroad_expend_ratio` (default 2) times sqrt(vmac^2 + vsini^2 + (c/ipres)^2)/c, in wavelength.
+4. It synthesizes all segments from this one set of lines.
 
-Here del_wav is defined as sqrt(sme.vmic^2 + sme.vmac^2 + sme.vsini^2)/c*lambda + lambda/sme.ipres, and line_margin is set to 2AA (just for adding some margin).
+See [](line_filtering.md) for all the options.
 NLTE calculation is also availalbe in this mode, by setting `sme.nlte.set_nlte`.
 
-Note that the input line list will not change - only the lines being input to each segment synthesis will differ.  
+The input line list keeps all its rows; only the lines passed to SMElib change.
 
 Removing the `linelist_mode` variable or changing it to `all` falls back to the default way to perform synthesis, described in the beginning of this section.
 
@@ -538,8 +539,8 @@ sme.teff, sme.logg, sme.monh, sme.vmic, sme.vmac, sme.vsini = 5777, 4.0, 0.07, 1
 sme.wave = obs_wave
 sme.spec = obs_flux
 sme.uncs = obs_flux_err
+sme.ipres = 47000  # resolving power of the instrument
 sme.linelist = line_list
-sme.cdr_depth_thres = 0.1
 sme = solve(sme, linelist_mode='dynamic')
 ```
 
