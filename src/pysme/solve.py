@@ -7,6 +7,7 @@ And also determines the best fit parameters
 import json
 import logging
 import warnings
+from copy import deepcopy
 from numbers import Number, Real
 from os.path import splitext
 
@@ -173,6 +174,8 @@ class SME_Solver:
         self._latest_jacobian = None
         # Parameter vector that sme.synth, sme.cont, sme.vrad and sme.cscale belong to
         self._synth_param = None
+        # The derived parameters that went into that synthesis
+        self._synth_derived = {}
         self.restore = restore
         self.f_scale = 0.2
         # For displaying the progressbars
@@ -350,6 +353,7 @@ class SME_Solver:
                 self._smelib_state_prepared = True
             if update:
                 self._synth_param = np.array(param, dtype=float)
+                self._synth_derived = self._get_derived_values(sme)
 
         segments = Synthesizer.check_segments(sme, segments)
 
@@ -388,6 +392,25 @@ class SME_Solver:
             self.backup(sme)
 
         return resid
+
+    def _get_derived_values(self, sme):
+        """The current values of the derived parameters."""
+        values = {}
+        for name in self.derived_param or {}:
+            if _is_abund_parameter(name):
+                element = _get_abund_element(name)
+                values[name] = sme.abund.get_pattern_abundance(element)
+            else:
+                values[name] = deepcopy(sme[name])
+        return values
+
+    def _set_derived_values(self, sme, values):
+        """Put back values from _get_derived_values."""
+        for name, value in values.items():
+            if _is_abund_parameter(name):
+                sme.abund.set_pattern_abundance(_get_abund_element(name), value)
+            else:
+                sme[name] = value
 
     def _jacobian(
         self,
@@ -1085,6 +1108,12 @@ class SME_Solver:
                     # The MCMC continuum differs every time, so report the
                     # residuals of the spectrum that is returned
                     res.fun = residuals
+            else:
+                # The last call may have been a step of the Jacobian, which
+                # leaves its derived parameters behind. Put back those of the
+                # returned spectrum; calling the functions again could give
+                # other values, if they read the model atmosphere for example.
+                self._set_derived_values(sme, self._synth_derived)
             sme = self.update_fitresults(sme, res, segments)
             logger.debug("Reduced chi square: %.3f", sme.fitresults.chisq)
             try:
