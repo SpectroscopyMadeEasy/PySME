@@ -37,6 +37,33 @@ def _make_free_abundance_sme():
     return sme, pattern_ti, effective_ti
 
 
+@pytest.mark.parametrize("monh", [-2.0, 0.0, 0.3])
+@pytest.mark.parametrize("fe", [0.0, 0.2])
+def test_nlte_abundance_bounds_are_the_grid_range(monkeypatch, monh, fe):
+    """A free NLTE abundance can take the [X/Fe] values of its grid, at any [M/H]"""
+    sme = SME_Struct()
+    sme.teff, sme.logg, sme.monh = 5000, 2.5, monh
+    sme.atmo.method = "embedded"
+    sme.abund = Abund(monh=monh, pattern="solar")
+    sme.abund.xm["Fe"] = fe
+    sme.nlte.set_nlte("Na", "na.grd")
+    sme.nlte.set_nlte("Fe", "fe.grd")
+    axes = {"na.grd": [-2.0, 0.0, 2.0], "fe.grd": [0.0]}
+    monkeypatch.setattr("pysme.solve.DirectAccessFile", lambda name: {"abund": np.array(axes[name])})
+    solver = SME_Solver()
+    solver.parameter_names = ["abund Na", "abund Fe"]
+    monkeypatch.setattr(solver.lfs_nlte, "get", lambda name: name)
+
+    low, high = solver.get_bounds(sme)
+    bounds = np.column_stack((low, high))  # one row per parameter
+
+    for value, xfe in zip(bounds[0], (-2.0, 2.0)):
+        sme["abund Na"] = value
+        assert sme.abund.get_xm("Na") - sme.abund.get_xm("Fe") == pytest.approx(xfe, abs=1e-6)
+    # The Fe grid has a single value, which does not limit the Fe abundance
+    assert bounds[1] == pytest.approx(Abund.solar()["Fe"] + np.array([-1, 1]))
+
+
 def test_simple():
     sme = SME_Struct.load(filename)
     sme2 = solve(sme, ["teff"])
