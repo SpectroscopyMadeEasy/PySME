@@ -7,22 +7,29 @@
 - The default download links of the NLTE grids of 17 elements point to compact
   versions of the grids (4.7 GB in total instead of 95 GB), with the original
   grids as a fallback. The departure coefficients of the compact grids differ
-  from the originals by at most 6.5e-8 (relative); the spectra we compared were
-  identical.
-- Where a data file is available from several servers, PySME tests their speed
-  and downloads from the fastest one. `data.preferred_mirror` in the
-  configuration file chooses a server instead.
+  from the originals by at most 6.5e-8 (relative).
+- Where the first download addresses of a data file are copies of one file (the
+  same `md5`), PySME tests their speed and downloads from the fastest one. The
+  wait for each server is limited to about 3 s, and there is no test without
+  network access. `data.preferred_mirror` in the configuration file chooses a server
+  instead.
 
 ### Added
 
 - A compact storage format for NLTE departure coefficient grids, with the
   converter `python -m pysme.nlte_compact SOURCE TARGET [--verify]`. PySME
-  reads original and compact grids.
+  reads original and compact grids. Only the grids of version 1.10 of the file
+  format (`nlte_*_pysme.grd`) can be converted, not the older `marcs2012_*.grd`.
 
 ### Fixed
 
 - String records of 10000 bytes or more in NLTE grid files were silently
   truncated when read (the type name `S<size>` was cut to five characters).
+- Setting a different grid file for an NLTE element with `sme.nlte.set_nlte` kept
+  using the grid read from the old file.
+- An NLTE grid whose first grid node has no record could not be read. The size of
+  a record is now taken from the header of a compact grid, and from the first
+  node that has a record in the original format.
 
 ## v1.3.2 - 2026-12-11
 

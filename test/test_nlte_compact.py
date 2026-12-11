@@ -1,4 +1,5 @@
 """Compact NLTE grid storage: conversion, verification and reading, on a small synthetic grid."""
+import os
 import zlib
 
 import numpy as np
@@ -222,3 +223,199 @@ def test_long_string_record_is_not_truncated(tmp_path, size):
     blob = (bytes(range(1, 256)) * (size // 255 + 1))[:size]
     DirectAccessFile.write(path, blob=np.frombuffer(blob, f"S{size}").reshape(()))
     assert DirectAccessFile(path)["blob"].tobytes() == blob
+
+
+# Damaged or unusual files
+
+
+def test_a_computed_node_is_not_turned_into_a_filler_node(tmp_path):
+    """b = 1 at every level and depth means 'not computed'; the cast must not make it so"""
+    old = str(tmp_path / "old.grd")
+    _write_original(old, filler=[])
+    directory = DirectAccessFile(old)
+    name = directory["models"].astype("U").ravel()[3]
+    record = np.full((NLEVEL, NDEPTH), 1 + 2.0**-25)  # equals 1 in float32
+    payload = {str(k): _file_order(np.array(directory[str(k)])) for k in directory.key}
+    payload[name] = _file_order(record)
+    edited = str(tmp_path / "edited.grd")  # not the file that is being read
+    DirectAccessFile.write(edited, **payload)
+
+    with pytest.raises(ValueError, match="not computed"):
+        nlte_compact.convert(edited, str(tmp_path / "new.grd"))
+    assert not (tmp_path / "new.grd").exists()
+
+
+def _damage_level_map(path, value):
+    _entry_memmap(path, "level_map", "<i4", 1)[0] = value
+
+
+@pytest.mark.parametrize("value", [-1, 99])
+def test_level_map_outside_the_stored_rows_is_refused(grids, value):
+    old, new = grids
+    nlte_compact.convert(old, new)
+    _damage_level_map(new, value)
+
+    with pytest.raises(ValueError, match="level map"):
+        nlte_compact.read_compact_header(DirectAccessFile(new))
+
+
+def test_record_of_the_wrong_size_is_refused_without_unpacking_it_all():
+    record = nlte_compact.compress_record(np.zeros((1000, 1000), np.float32))
+    with pytest.raises(ValueError, match="Corrupt record"):
+        nlte_compact.decompress_record(record, (4, 4))  # declared far smaller
+    with pytest.raises(ValueError, match="Corrupt record"):
+        nlte_compact.decompress_record(record, (2000, 1000))  # declared larger
+    garbage = np.frombuffer(b"not a zlib stream", "S17").reshape(())
+    with pytest.raises(zlib.error):
+        nlte_compact.decompress_record(garbage, (4, 4))
+
+
+def test_input_with_reserved_entries_is_refused(tmp_path):
+    old = str(tmp_path / "old.grd")
+    _write_original(old)
+    directory = DirectAccessFile(old)
+    payload = {str(k): _file_order(np.array(directory[str(k)])) for k in directory.key}
+    payload["level_map"] = np.arange(3, dtype=np.int32)
+    edited = str(tmp_path / "edited.grd")
+    DirectAccessFile.write(edited, **payload)
+
+    with pytest.raises(ValueError, match="reserved"):
+        nlte_compact.convert(edited, str(tmp_path / "new.grd"))
+
+
+def test_a_failed_verification_leaves_the_old_target_alone(grids, monkeypatch):
+    old, new = grids
+    nlte_compact.convert(old, new)
+    before = open(new, "rb").read()
+
+    def fails(source, target):
+        raise ValueError("differs")
+
+    monkeypatch.setattr(nlte_compact, "verify", fails)
+    with pytest.raises(ValueError, match="differs"):
+        nlte_compact.convert(old, new, verify_result=True)
+
+    assert open(new, "rb").read() == before
+    assert not os.path.exists(new + ".part")
+
+
+def test_conversion_with_verification_reports_it(grids):
+    old, new = grids
+    info = nlte_compact.convert(old, new, verify_result=True)
+    assert info["verified"]["max_relative_error"] == 0.0
+
+
+def _compact_with(tmp_path, grids, **replaced):
+    """The compact grid with some entries replaced, in a new file"""
+    old, new = grids
+    nlte_compact.convert(old, new)
+    directory = DirectAccessFile(new)
+    payload = {str(k): _file_order(np.array(directory[str(k)])) for k in directory.key}
+    payload.update({k: np.asarray(v) for k, v in replaced.items()})
+    path = str(tmp_path / "damaged.grd")
+    DirectAccessFile.write(path, **payload)
+    return path
+
+
+def test_level_index_is_checked_before_the_type_is_narrowed(tmp_path, grids):
+    path = _compact_with(tmp_path, grids, level_map=np.array([0, 4294967297, 1, 0, 2], np.int64))
+
+    with pytest.raises(ValueError, match="level map"):
+        nlte_compact.read_compact_header(DirectAccessFile(path))
+
+
+def test_huge_declared_record_is_refused(tmp_path, grids):
+    path = _compact_with(tmp_path, grids, record_shape=np.array([50000, 50000], np.int32))
+
+    with pytest.raises(ValueError, match="record shape"):
+        nlte_compact.read_compact_header(DirectAccessFile(path))
+    with pytest.raises(ValueError, match="record size"):
+        nlte_compact.decompress_record(nlte_compact.compress_record(np.zeros(4)), (50000, 50000))
+
+
+def test_non_finite_values_are_refused(grids):
+    record = nlte_compact.compress_record(np.array([[1.0, np.nan], [2.0, 3.0]], np.float32))
+    with pytest.raises(ValueError, match="finite"):
+        nlte_compact.decompress_record(record, (2, 2))
+
+
+def test_verification_refuses_non_finite_source_values(grids):
+    old, new = grids
+    nlte_compact.convert(old, new)
+    name = DirectAccessFile(old)["models"].astype("U").ravel()[1]
+    _entry_memmap(old, name, "f8", 1)[0] = np.nan
+
+    with pytest.raises(ValueError):
+        nlte_compact.verify(old, new)
+
+
+def test_conversion_does_not_follow_a_link_at_the_temporary_name(grids):
+    old, new = grids
+    before = open(old, "rb").read()
+    os.symlink(old, new + ".part")  # the name an earlier version used
+
+    nlte_compact.convert(old, new, verify_result=True)
+
+    assert open(old, "rb").read() == before
+    assert nlte_compact.verify(old, new)["max_relative_error"] == 0
+
+
+def test_a_new_grid_path_replaces_the_grid_that_was_read():
+    from pysme.sme import SME_Structure
+
+    nlte = SME_Structure().nlte
+    nlte.set_nlte("Na", "a.grd")
+    nlte.grid_data["Na"] = "read from a.grd"
+    nlte.set_nlte("Na", "a.grd")
+    assert "Na" in nlte.grid_data  # same file: kept
+    nlte.set_nlte("Na", "b.grd")
+    assert "Na" not in nlte.grid_data
+
+
+def test_grid_whose_first_node_has_no_record_is_read(tmp_path):
+    old, new = str(tmp_path / "old.grd"), str(tmp_path / "new.grd")
+    _write_original(old, without_record=(0,))
+    nlte_compact.convert(old, new)
+    iused = np.array([4, 0, 3])
+
+    assert np.array_equal(_get(old, iused), _get(new, iused))
+
+
+def test_conversion_refuses_records_the_reader_would_refuse(grids, monkeypatch):
+    old, new = grids
+    monkeypatch.setattr(nlte_compact, "MAX_RECORD_BYTES", 64)
+
+    with pytest.raises(ValueError, match="too large"):
+        nlte_compact.convert(old, new)
+    assert not os.path.exists(new)
+
+
+def test_a_grid_file_with_two_entries_of_one_name_is_refused(grids):
+    old, new = grids
+    nlte_compact.convert(old, new)
+    data = bytearray(open(new, "rb").read())
+    start = data.find(b"model_002")  # the entry table comes first in the file
+    data[start : start + 9] = b"model_001"
+    open(new, "wb").write(bytes(data))
+    names = [str(k) for k in DirectAccessFile(new).key]
+    if len(set(names)) == len(names):
+        pytest.skip("the name was not in the entry table")
+
+    with pytest.raises(ValueError, match="same name"):
+        nlte_compact.verify(old, new)
+
+
+def test_older_file_format_is_refused(grids, monkeypatch):
+    """Version 1.0 grids (the marcs2012_*.grd files) have no 'energy' entry"""
+    old, new = grids
+
+    class Version10(nlte_compact._Entries):
+        def __init__(self, filename):
+            super().__init__(filename)
+            self.directory.version = (1, 0)
+
+    monkeypatch.setattr(nlte_compact, "_Entries", Version10)
+
+    with pytest.raises(ValueError, match="version 1.00"):
+        nlte_compact.convert(old, new)
+    assert not os.path.exists(new)

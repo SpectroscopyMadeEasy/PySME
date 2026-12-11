@@ -15,6 +15,7 @@ import logging
 import os
 import shutil
 import tarfile
+import threading
 import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -26,6 +27,7 @@ from urllib.parse import urlsplit
 import requests
 from astropy.utils.data import (
     clear_download_cache,
+    conf as astropy_data_conf,
     download_file,
     import_file_to_cache,
     is_url_in_cache,
@@ -52,28 +54,43 @@ _mirror_speeds = {}
 
 
 def _probe_speed(url):
-    """Bytes per second for the start of the file at url, 0 if it can not be read"""
+    """Bytes per second for the start of the file at url, 0 if it can not be read
+
+    Takes at most about ``_PROBE_SECONDS``: the reading runs in a thread that is
+    given up on at the time limit (it stops by itself soon after).
+    """
     start = time.monotonic()
-    received = 0
-    try:
-        with requests.get(
-            url,
-            headers={"Range": f"bytes=0-{_PROBE_BYTES - 1}"},
-            stream=True,
-            timeout=_PROBE_SECONDS,
-        ) as response:
-            if response.status_code not in (200, 206):
-                return 0.0
-            for chunk in response.iter_content(64 * 1024):
-                received += len(chunk)
-                if (
-                    received >= _PROBE_BYTES
-                    or time.monotonic() - start >= _PROBE_SECONDS
-                ):
-                    break
-    except requests.RequestException:
+    state = {"received": 0, "ok": False, "stop": False}
+
+    def read():
+        try:
+            with requests.get(
+                url,
+                headers={"Range": f"bytes=0-{_PROBE_BYTES - 1}"},
+                stream=True,
+                timeout=_PROBE_SECONDS,
+            ) as response:
+                if response.status_code not in (200, 206):
+                    return
+                # a web page (login, maintenance or error page) is not the file
+                if "text/html" in response.headers.get("Content-Type", "").lower():
+                    return
+                state["ok"] = True
+                # small chunks, so that the time limit is checked often
+                for chunk in response.iter_content(8 * 1024):
+                    state["received"] += len(chunk)
+                    if state["received"] >= _PROBE_BYTES or state["stop"]:
+                        break
+        except requests.RequestException:
+            state["ok"] = False
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    thread.join(_PROBE_SECONDS)
+    state["stop"] = True
+    if not state["ok"]:
         return 0.0
-    return received / max(time.monotonic() - start, 1e-6)
+    return state["received"] / max(time.monotonic() - start, 1e-6)
 
 
 # We are lazy and want a simple check if a file is in the Path
@@ -321,7 +338,13 @@ class LargeFileStorage:
         fullpath : str
             Absolute path to the datafile
         """
-        targets = self._order_mirrors(self.get_targets(key))
+        targets = self.get_targets(key)
+        try:
+            targets = self._order_mirrors(targets)
+        except Exception as exc:
+            # the order is only a preference: a target that can not be read
+            # (a malformed address, for example) is dealt with in the loop below
+            logger.debug("Could not order the mirrors of %s: %s", key, exc)
         errors = []
 
         for i, target in enumerate(targets):
@@ -385,6 +408,10 @@ class LargeFileStorage:
         cached = [t for t in copies if is_url_in_cache(t.url, pkgname=self.PKGNAME)]
         if cached:
             return cached + [t for t in copies if t not in cached] + rest
+
+        # No speed test without network access
+        if not astropy_data_conf.allow_internet:
+            return targets
 
         if self.preferred_mirror:
             wanted = MIRROR_HOSTS.get(self.preferred_mirror, self.preferred_mirror)

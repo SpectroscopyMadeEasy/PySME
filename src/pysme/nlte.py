@@ -411,6 +411,18 @@ class Grid:
         self._cache_grid_metadata()
         self._refresh_matching(sme, key=self._matching_cache_key(sme))
 
+    def _record_shape(self):
+        """Shape of a stored record: from the header of a compact grid, else of
+        the first grid node that has a record"""
+        if self._compact is not None:
+            return self._compact[1]
+        for name in self._keys.flat:
+            try:
+                return self._read_model(name).shape
+            except KeyError:
+                continue
+        raise KeyError("The NLTE grid has no model record")
+
     def _read_model(self, name):
         """Departure coefficients of one stored model, shape (nrows, ndepth)"""
         record = self.directory[name]
@@ -788,7 +800,7 @@ class Grid:
 
         # Read the models with those parameters, and store depth and level
         # Create storage array
-        ndepths, nlevel = self._read_model(self._keys[0, 0, 0, 0]).shape
+        ndepths, nlevel = self._record_shape()
         nabund = len(x)
         nteff = len(t)
         ngrav = len(g)
@@ -1361,6 +1373,9 @@ class NLTE(Collection):
             # Element already in NLTE
             # Change grid if given
             if grid is not None:
+                if self.grids.get(element) != grid:
+                    # the grid that was read from the old file must not be used
+                    self.grid_data.pop(element, None)
                 self.grids[element] = grid
             return
 

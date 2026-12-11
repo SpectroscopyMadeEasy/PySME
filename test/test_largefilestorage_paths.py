@@ -10,6 +10,8 @@ import pytest
 from pysme import large_file_storage as lfs_module
 from pysme.large_file_storage import LargeFileStorage
 
+REAL_PROBE = lfs_module._probe_speed  # the fixture below replaces it in the tests
+
 
 @pytest.fixture(autouse=True)
 def no_speed_test(monkeypatch):
@@ -521,3 +523,136 @@ def test_packaged_nlte_list_offers_compact_copies_first(tmp_path):
         assert "_compact.grd" in second.url
         assert "nadc.china-vo.org" in first.url
         assert (first.md5, first.size) == (second.md5, second.size)
+
+
+# The speed test
+
+
+class _SlowResponse:
+    """A server that delivers one chunk per second, as seen by the fake clock"""
+
+    status_code = 206
+    headers = {}
+
+    def __init__(self, clock, chunk_sizes):
+        self.clock, self.chunk_sizes = clock, chunk_sizes
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def iter_content(self, chunk_size):
+        self.chunk_sizes.append(chunk_size)
+        while True:
+            self.clock[0] += 1.0
+            yield b"x" * chunk_size
+
+
+def test_speed_test_reads_small_chunks(monkeypatch):
+    clock, chunk_sizes = [100.0], []
+    monkeypatch.setattr(lfs_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        lfs_module.requests, "get", lambda url, **kw: _SlowResponse(clock, chunk_sizes)
+    )
+
+    speed = REAL_PROBE("https://example.org/file")
+
+    assert chunk_sizes == [8 * 1024]
+    assert speed > 0
+
+
+def test_speed_test_gives_up_at_the_time_limit_when_nothing_arrives(monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+
+    class Stuck:
+        status_code = 206
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_content(self, chunk_size):
+            release.wait(10)  # the first chunk does not come
+            yield b""
+
+    monkeypatch.setattr(lfs_module, "_PROBE_SECONDS", 0.3)
+    monkeypatch.setattr(lfs_module.requests, "get", lambda url, **kw: Stuck())
+
+    start = time.monotonic()
+    speed = REAL_PROBE("https://example.org/file")
+    release.set()
+
+    assert time.monotonic() - start < 1.5
+    assert speed == 0.0
+
+
+@pytest.mark.parametrize(
+    "content_type, scored",
+    [
+        ("text/html; charset=utf-8", False),
+        ("TEXT/HTML", False),
+        ("application/octet-stream", True),
+        ("application/gzip", True),
+        (None, True),  # no header: not taken for a web page
+    ],
+)
+def test_speed_test_gives_no_score_to_a_web_page(monkeypatch, content_type, scored):
+    clock, chunk_sizes = [100.0], []
+
+    class Response(_SlowResponse):
+        status_code = 200
+        headers = {} if content_type is None else {"Content-Type": content_type}
+
+    monkeypatch.setattr(lfs_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        lfs_module.requests, "get", lambda url, **kw: Response(clock, chunk_sizes)
+    )
+
+    speed = REAL_PROBE("https://example.org/file")
+
+    assert (speed > 0) == scored
+
+
+def test_no_speed_test_without_network_access(monkeypatch, tmp_path):
+    from astropy.utils.data import conf
+
+    probed = []
+    monkeypatch.setattr(lfs_module, "_probe_speed", lambda url: probed.append(url) or 1.0)
+    monkeypatch.setattr(conf, "allow_internet", False)
+    lfs = _copies_storage(tmp_path)
+
+    assert _hosts(lfs, "a.grd") == ["nadc.china-vo.org", "zenodo.org", "old.example"]
+    assert probed == []
+
+
+def test_a_malformed_address_does_not_stop_the_other_copies(monkeypatch, tmp_path):
+    good = tmp_path / "good.grd"
+    good.write_bytes(b"grid")
+    good_md5 = hashlib.md5(good.read_bytes()).hexdigest()
+    tried = []
+
+    def fake_download_file(url, cache=True, pkgname=""):
+        tried.append(url)
+        if "[" in url:
+            raise ValueError("Invalid IPv6 URL")
+        return str(good)
+
+    monkeypatch.setattr(lfs_module, "download_file", fake_download_file)
+    pointers = {
+        "foo.grd": [
+            {"url": "https://[broken.example/foo.grd", "md5": good_md5},
+            {"url": "https://zenodo.org/foo.grd", "md5": good_md5},
+        ]
+    }
+    lfs = LargeFileStorage([], pointers, str(tmp_path / "cache"))
+
+    assert lfs.get("foo.grd") == str(good)
+    assert tried == ["https://[broken.example/foo.grd", "https://zenodo.org/foo.grd"]

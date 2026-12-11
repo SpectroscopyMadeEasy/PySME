@@ -47,9 +47,11 @@ Notes:
 - Absolute URLs are tried as written and are not joined with `data.file_servers`.
 - If the first targets of a file have the same `md5`, they are copies of one file
   on different servers. Before the first download PySME reads up to 1 MB from
-  each (at most 3 s per server) and tries the fastest first. The result is kept
-  for the rest of the Python session, and nothing is tested if one of the copies
-  has already been downloaded.
+  each of those copies (waiting about 3 s per server at most) and tries the fastest
+  first. Targets after them, which are other files, are not tested and stay in
+  their place. The result is kept for the rest of the Python session. Nothing is
+  tested if one of the copies has already been downloaded, or if network access
+  is switched off (`astropy.utils.data.conf.allow_internet = False`).
 - To skip this test, set `data.preferred_mirror` to `"nadc"`, `"zenodo"`,
   `"uppsala"` or part of a server name. The other copies are still used if that
   server fails.
@@ -144,8 +146,17 @@ The conversion stops, without writing the output file, if
 - the cast to float32 changes any value by more than 1.2e-7 (relative),
 - a record contains NaN or infinite values,
 - the model records do not all have the same shape and type,
-- the input has no `models` entry (the node table of PySME `.grd` files), or
-- the input is already in the compact format.
+- the input has no `models` entry (the node table of PySME `.grd` files),
+- the input is already in the compact format,
+- the input is a grid of an older version of the file format (version 1.0, such as
+  the `marcs2012_*.grd` grids), which has no `energy` entry,
+- the input has an entry that the compact format reserves (`model_index`,
+  `compact_version`, `level_map`, `record_shape`), or
+- a node that was computed would become exactly 1 at every level and depth after
+  the cast. Grids use that value to mark nodes that were not computed.
+
+With `--verify` the result is compared with the input before it replaces the output
+file; if the comparison fails, the output file is left as it was.
 
 The converter is made for the PySME `.grd` files. Other grids, such as old ones
 made for IDL SME, have not been tested.

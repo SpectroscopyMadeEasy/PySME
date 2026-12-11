@@ -22,11 +22,15 @@ Command line::
 import argparse
 import hashlib
 import os
+import tempfile
 import zlib
 
 import numpy as np
 
 COMPACT_VERSION = 1
+# A stored record (levels x depths, float32) larger than this is not a grid
+# record; it also limits what a damaged header can make us decompress
+MAX_RECORD_BYTES = 64 * 1024**2
 # Largest accepted relative change from the float64 -> float32 cast
 MAX_REL = 1.2e-7
 _NEW_KEYS = {"compact_version", "level_map", "record_shape"}
@@ -41,9 +45,26 @@ def compress_record(record):
 
 
 def decompress_record(record, shape):
-    """Inverse of compress_record"""
-    shuffled = np.frombuffer(zlib.decompress(record.tobytes()), np.uint8)
-    return np.ascontiguousarray(shuffled.reshape(4, -1).T).view("<f4").reshape(shape)
+    """Inverse of compress_record
+
+    The size of the result is fixed by ``shape``; a record that decompresses to
+    anything else is refused, without first decompressing all of it.
+    """
+    expected = int(np.prod(shape, dtype=np.int64)) * 4
+    if not 0 < expected <= MAX_RECORD_BYTES:
+        raise ValueError(f"Invalid record size in a compact NLTE grid: {shape}")
+    decoder = zlib.decompressobj()
+    data = decoder.decompress(record.tobytes(), expected + 1)  # zlib.error if damaged
+    if len(data) != expected or not decoder.eof or decoder.unconsumed_tail:
+        raise ValueError(
+            f"Corrupt record in a compact NLTE grid: expected {expected} bytes, "
+            "got a different size"
+        )
+    shuffled = np.frombuffer(data, np.uint8)
+    values = np.ascontiguousarray(shuffled.reshape(4, -1).T).view("<f4").reshape(shape)
+    if not np.isfinite(values).all():
+        raise ValueError("Corrupt record in a compact NLTE grid: not a finite number")
+    return values
 
 
 def read_compact_header(directory):
@@ -54,9 +75,21 @@ def read_compact_header(directory):
     version = int(np.asarray(version).reshape(-1)[0])
     if version != COMPACT_VERSION:
         raise ValueError(f"Unknown compact NLTE grid version: {version}")
-    level_map = np.array(directory["level_map"], dtype=np.int32)
-    record_shape = tuple(int(n) for n in directory["record_shape"])
-    return level_map, record_shape
+    level_map = np.asarray(directory["level_map"])
+    record_shape = tuple(int(n) for n in np.asarray(directory["record_shape"]).ravel())
+    if len(record_shape) != 2 or min(record_shape) < 1:
+        raise ValueError(f"Invalid record shape in a compact NLTE grid: {record_shape}")
+    if record_shape[0] * record_shape[1] * 4 > MAX_RECORD_BYTES:
+        raise ValueError(f"Invalid record shape in a compact NLTE grid: {record_shape}")
+    if level_map.dtype.kind not in "iu" or level_map.ndim != 1 or level_map.size == 0:
+        raise ValueError("Invalid level map in a compact NLTE grid")
+    # checked before any change of the integer type: 4294967297 must not become 1
+    if level_map.min() < 0 or level_map.max() >= record_shape[0]:
+        raise ValueError(
+            "The level map of a compact NLTE grid points outside the stored "
+            f"{record_shape[0]} level rows"
+        )
+    return level_map.astype(np.int32), record_shape
 
 
 class _Entries:
@@ -72,6 +105,9 @@ class _Entries:
 
         self.directory = DirectAccessFile(filename)
         self.position = {str(k): i for i, k in enumerate(self.directory.key)}
+        if len(self.position) != len(self.directory.key):
+            # the reader and the check could read different entries of one name
+            raise ValueError("The grid file has several entries with the same name")
         self._raw = np.memmap(filename, mode="r", dtype="u1")
 
     def __contains__(self, name):
@@ -95,7 +131,7 @@ def _file_order(value):
     return value.reshape(value.shape[::-1])
 
 
-def convert(source, target):
+def convert(source, target, verify_result=False):
     """Convert an original NLTE grid to the compact layout.
 
     Parameters
@@ -104,6 +140,9 @@ def convert(source, target):
         Grid in the original format.
     target : str
         Output file.  It is only created if the whole conversion succeeds.
+    verify_result : bool
+        Compare every grid node of the result with the original (see `verify`)
+        before it replaces ``target``.
 
     Returns
     -------
@@ -116,10 +155,20 @@ def convert(source, target):
     if os.path.exists(target) and os.path.samefile(source, target):
         raise ValueError("Source and target must be different files")
     entries = _Entries(source)
+    version = tuple(entries.directory.version)
+    if version < (1, 10):
+        raise ValueError(
+            f"Only grids in version 1.10 of the file format (the *_pysme.grd files) "
+            f"can be converted; this one is version {version[0]}.{version[1]:02d}. "
+            "Older grids have no 'energy' entry, which the result would claim to have."
+        )
     if "compact_version" in entries:
         raise ValueError("The input grid is already in the compact format")
     if "models" not in entries:
         raise ValueError("The input has no 'models' entry: not a PySME NLTE grid")
+    clash = sorted((_NEW_KEYS | {"model_index"}) & set(entries.position))
+    if clash:
+        raise ValueError(f"The input has entries reserved by the compact format: {clash}")
     node_names = entries.node_names("models")
     referenced = [n for n in dict.fromkeys(node_names) if n in entries]
     if not referenced:
@@ -150,6 +199,12 @@ def convert(source, target):
         difference = np.abs(cast - record)
         if np.any(difference > MAX_REL * np.abs(record)):
             raise ValueError(f"float32 cast is not accurate enough in {name}")
+        if np.all(cast == 1) and not np.all(record == 1):
+            # b = 1 at every level and depth marks a node that was not computed
+            raise ValueError(
+                f"The float32 cast makes every coefficient of {name} exactly 1, "
+                "which means a node that was not computed"
+            )
         nonzero = record != 0
         if nonzero.any():
             error = difference[nonzero] / np.abs(record[nonzero])
@@ -165,6 +220,11 @@ def convert(source, target):
             first_level.append(level)
         level_map[level] = rows[key]
     first_level = np.array(first_level)
+    if len(first_level) * shape[1] * 4 > MAX_RECORD_BYTES:
+        raise ValueError(
+            "The records are too large for the compact format: "
+            f"{len(first_level)} x {shape[1]} values"
+        )
 
     # Pass 2: assemble the output, keeping the original order of the entries
     models = np.array(entries["models"])
@@ -188,15 +248,20 @@ def convert(source, target):
     output["compact_version"] = np.array([COMPACT_VERSION], np.int32)
     output["record_shape"] = np.array([len(first_level), shape[1]], np.int32)
 
-    partial = f"{target}.part"
+    # created here, so that no other file (or link) can be at that place
+    handle, partial = tempfile.mkstemp(
+        prefix=os.path.basename(target) + ".", suffix=".part", dir=os.path.dirname(os.path.abspath(target))
+    )
+    os.close(handle)
     try:
         DirectAccessFile.write(partial, **output)
+        verified = verify(source, partial) if verify_result else None
         os.replace(partial, target)
     finally:
         if os.path.exists(partial):
             os.remove(partial)
 
-    return {
+    info = {
         "nodes": len(node_names),
         "model_records_in": len(referenced),
         "model_records_out": len(unique),
@@ -204,6 +269,9 @@ def convert(source, target):
         "level_rows_out": int(len(first_level)),
         "max_relative_error": max_rel,
     }
+    if verify_result:
+        info["verified"] = verified
+    return info
 
 
 def verify(source, target):
@@ -246,9 +314,13 @@ def verify(source, target):
             decoded = decompress_record(compact[new_name], record_shape)[level_map]
             decoded_name = new_name
         record = original[name]
+        if not np.isfinite(record).all():
+            raise ValueError(f"Non-finite values in model record {name}")
         cast = record.astype("<f4")
         if decoded.shape != cast.shape or decoded.tobytes() != cast.tobytes():
             raise ValueError(f"Departure coefficients differ for model {name}")
+        if np.all(decoded == 1) != np.all(record == 1):
+            raise ValueError(f"Model {name} would be taken for a node that was not computed")
         difference = np.abs(decoded.astype(np.float64) - record)
         if np.any(difference > MAX_REL * np.abs(record)):
             raise ValueError(f"float32 cast is not accurate enough in {name}")
@@ -289,15 +361,16 @@ def main(argv=None):
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="afterwards compare every grid node with the original",
+        help="before the result is saved, compare every grid node with the original",
     )
     args = parser.parse_args(argv)
-    info = convert(args.source, args.target)
+    info = convert(args.source, args.target, verify_result=args.verify)
+    verified = info.pop("verified", None)
     print("converted:", info)
     sizes = os.path.getsize(args.source), os.path.getsize(args.target)
     print(f"size: {sizes[0]} -> {sizes[1]} bytes ({sizes[0] / sizes[1]:.1f}x)")
     if args.verify:
-        print("verified:", verify(args.source, args.target))
+        print("verified:", verified)
 
 
 if __name__ == "__main__":
