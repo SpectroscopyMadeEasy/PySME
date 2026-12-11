@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.3.2 - 2026-12-11
+
+Bug-fix release. Results change only in the cases below.
+
+### Fixed
+
+- An NLTE element without any line in the current line list was removed from
+  `sme.nlte` for good, so it was computed in LTE afterwards, also when its lines
+  were back, and the removal was saved with the structure. This also happened
+  inside the central-depth line selection (`line_select_method = "cdr"`,
+  `update_cdr`), which synthesizes the line list in chunks: central depths could
+  be those of LTE. The element now stays in the NLTE setup. If you reused one
+  structure with several line lists, check `sme.nlte.elements` in saved files
+  and set missing elements again with `sme.nlte.set_nlte`. A CDR cache written
+  by an earlier version for an NLTE calculation can hold those LTE depths; delete
+  it so that it is computed again. Reported by Henrik Jönsson (#81).
+- When one structure was given a new line list, the NLTE level matching of an
+  earlier line list could now and then be applied to it, putting departure
+  coefficients on the wrong lines.
+- After `solve`, derived parameters (`derived_param`) could be left at the values
+  of the last step of the Jacobian, one finite-difference step away from the
+  returned fit parameters. They are now those of the returned spectrum. The
+  fitted values were not affected.
+
 ## v1.3.1 - 2026-12-10
 
 Bug-fix release. Synthesized spectra are the same as in 1.3.0 (to about 4e-15 in
