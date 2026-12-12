@@ -15,16 +15,22 @@ import logging
 import os
 import shutil
 import tarfile
+import threading
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from os.path import basename
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
 
+import requests
 from astropy.utils.data import (
     clear_download_cache,
+    conf as astropy_data_conf,
     download_file,
     import_file_to_cache,
+    is_url_in_cache,
 )
 from tqdm.auto import tqdm
 from tqdm.utils import CallbackIOWrapper
@@ -33,6 +39,59 @@ from .config import Config
 from . import util
 
 logger = logging.getLogger(__name__)
+
+# Names that can be used for `data.preferred_mirror`
+MIRROR_HOSTS = {
+    "nadc": "nadc.china-vo.org",
+    "uppsala": "sme.astro.uu.se",
+    "zenodo": "zenodo.org",
+}
+# The speed test reads at most this much from a mirror, for at most this long
+_PROBE_BYTES = 1024 * 1024
+_PROBE_SECONDS = 3.0
+# Bytes per second by host name, measured once per Python session
+_mirror_speeds = {}
+
+
+def _probe_speed(url):
+    """Bytes per second for the start of the file at url, 0 if it can not be read
+
+    Takes at most about ``_PROBE_SECONDS``: the reading runs in a thread that is
+    given up on at the time limit (it stops by itself soon after).
+    """
+    start = time.monotonic()
+    state = {"received": 0, "ok": False, "stop": False}
+
+    def read():
+        try:
+            with requests.get(
+                url,
+                headers={"Range": f"bytes=0-{_PROBE_BYTES - 1}"},
+                stream=True,
+                timeout=_PROBE_SECONDS,
+            ) as response:
+                if response.status_code not in (200, 206):
+                    return
+                # a web page (login, maintenance or error page) is not the file
+                if "text/html" in response.headers.get("Content-Type", "").lower():
+                    return
+                state["ok"] = True
+                # small chunks, so that the time limit is checked often
+                for chunk in response.iter_content(8 * 1024):
+                    state["received"] += len(chunk)
+                    if state["received"] >= _PROBE_BYTES or state["stop"]:
+                        break
+        except requests.RequestException:
+            state["ok"] = False
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    thread.join(_PROBE_SECONDS)
+    state["stop"] = True
+    if not state["ok"]:
+        return 0.0
+    return state["received"] / max(time.monotonic() - start, 1e-6)
+
 
 # We are lazy and want a simple check if a file is in the Path
 Path.__contains__ = lambda self, key: (self / key).exists()
@@ -70,13 +129,20 @@ class LargeFileStorage:
     and/or `sha256`. Any validation fields that are present must match
     before the downloaded object is accepted.
 
+    If the first targets of a file are web addresses with the same `md5`,
+    they are copies of one file. Before the first download their speed is
+    tested and the fastest is tried first. `preferred_mirror` (a name in
+    `MIRROR_HOSTS` or part of a host name) skips the test.
+
     Raises
     ------
     FileNotFoundError
         If the datafiles can't be located anywhere
     """
 
-    def __init__(self, server, pointers, storage):
+    def __init__(self, server, pointers, storage, preferred_mirror=None):
+        #:str: mirror to try first among copies of a file, "" = the fastest
+        self.preferred_mirror = (preferred_mirror or "").strip().lower()
         #:list[str]: ordered mirrors to try
         self.servers = self._normalize_servers(server)
         #:str: legacy single-server alias (first mirror)
@@ -273,6 +339,12 @@ class LargeFileStorage:
             Absolute path to the datafile
         """
         targets = self.get_targets(key)
+        try:
+            targets = self._order_mirrors(targets)
+        except Exception as exc:
+            # the order is only a preference: a target that can not be read
+            # (a malformed address, for example) is dealt with in the loop below
+            logger.debug("Could not order the mirrors of %s: %s", key, exc)
         errors = []
 
         for i, target in enumerate(targets):
@@ -314,6 +386,46 @@ class LargeFileStorage:
 
         detail = "; ".join(f"{url}: {exc}" for url, exc in errors)
         raise FileNotFoundError(f"Could not fetch tracked file {key}. Attempts: {detail}")
+
+    def _order_mirrors(self, targets):
+        """
+        Reorder the copies of a file at the start of the target list.
+
+        Only targets that share the md5 of the first one are moved, so a
+        fallback to a different file (an older format) is never tried earlier.
+        """
+        if len(targets) < 2 or targets[0].md5 is None:
+            return targets
+        n = 1
+        while n < len(targets) and targets[n].md5 == targets[0].md5:
+            n += 1
+        copies, rest = targets[:n], targets[n:]
+        hosts = {t: urlsplit(t.url).netloc.lower() for t in copies}
+        if n < 2 or not all(t.url.startswith(("http://", "https://")) for t in copies):
+            return targets
+
+        # A copy that is already downloaded needs no network access at all
+        cached = [t for t in copies if is_url_in_cache(t.url, pkgname=self.PKGNAME)]
+        if cached:
+            return cached + [t for t in copies if t not in cached] + rest
+
+        # No speed test without network access
+        if not astropy_data_conf.allow_internet:
+            return targets
+
+        if self.preferred_mirror:
+            wanted = MIRROR_HOSTS.get(self.preferred_mirror, self.preferred_mirror)
+            return sorted(copies, key=lambda t: wanted not in hosts[t]) + rest
+
+        for target in copies:
+            if hosts[target] not in _mirror_speeds:
+                _mirror_speeds[hosts[target]] = _probe_speed(target.url)
+                logger.debug(
+                    "Download speed of %s: %.0f kB/s",
+                    hosts[target],
+                    _mirror_speeds[hosts[target]] / 1000,
+                )
+        return sorted(copies, key=lambda t: -_mirror_speeds[hosts[t]]) + rest
 
     def get_targets(self, key):
         key = str(key)
@@ -493,13 +605,20 @@ def _get_file_servers(config):
         return config["data.file_server"]
 
 
+def _get_preferred_mirror(config):
+    try:
+        return config["data.preferred_mirror"]
+    except KeyError:
+        return ""
+
+
 def setup_atmo(config=None):
     if config is None:
         config = Config()
     server = _get_file_servers(config)
     storage = config["data.atmospheres"]
     pointers = config["data.pointers.atmospheres"]
-    lfs_atmo = LargeFileStorage(server, pointers, storage)
+    lfs_atmo = LargeFileStorage(server, pointers, storage, _get_preferred_mirror(config))
     return lfs_atmo
 
 
@@ -509,7 +628,7 @@ def setup_nlte(config=None):
     server = _get_file_servers(config)
     storage = config["data.nlte_grids"]
     pointers = config["data.pointers.nlte_grids"]
-    lfs_nlte = LargeFileStorage(server, pointers, storage)
+    lfs_nlte = LargeFileStorage(server, pointers, storage, _get_preferred_mirror(config))
     return lfs_nlte
 
 

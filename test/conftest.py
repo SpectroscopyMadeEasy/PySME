@@ -14,6 +14,13 @@ from pysme.smelib.libtools import get_full_datadir, get_full_libfile
 # TODO create various kinds of default sme structures
 # then run test on all of the relevant ones
 
+def pytest_configure(config):
+    # PySME's own code must not use sme.abund["X"] or sme["abund X"]
+    config.addinivalue_line(
+        "filterwarnings", r"error:.*is deprecated since PySME 1\.4\.0:FutureWarning:pysme"
+    )
+
+
 def smelib_available():
     try:
         if find_spec("pysme.smelib._smelib") is None:

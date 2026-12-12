@@ -15,6 +15,7 @@ from tqdm import tqdm
 from .abund import Abund
 from .abund import elements as abund_elem
 from .data_structure import Collection, CollectionFactory, array, asbool, astype, oneof, this
+from .nlte_compact import decompress_record, read_compact_header
 from . import util
 
 # from memory_profiler import profile
@@ -216,7 +217,7 @@ class DirectAccessFile:
         # ndim, n1, n2, ..., typecode, size
         dtype = np.array(
             [cls.idl_typecode(d[1 + d[0]]) for d in directory["size"]],
-            dtype="U5",
+            dtype=object,
         )
         shape = np.empty(ndir, dtype=object)
         shape[:] = [tuple(d[1 : d[0] + 1]) for d in directory["size"]]
@@ -292,9 +293,13 @@ class Grid:
     #: bool: Safer interpolation of the departure coefficients: no extrapolation in the
     #: stellar parameters (LTE outside the grid), log b interpolated along depth, and
     #: nodes that were not computed (b = 1 or no record) filled from computed neighbours
-    #: or the cell treated as not covered. Off by default: the interpolation is then as in
-    #: PySME 1.3.0rc4. Set from `sme.nlte.safe_interpolation`.
+    #: or the cell treated as not covered. Off by default: the interpolation then extrapolates
+    #: linearly in the stellar parameters and uses a cubic spline along depth.
+    #: Set from `sme.nlte.safe_interpolation`.
     safe_interpolation = False
+
+    #: header of a compact grid (pysme.nlte_compact), None for the original format
+    _compact = None
 
     # @profile
     def __init__(
@@ -324,6 +329,9 @@ class Grid:
         self.directory = DirectAccessFile(self.fname)
         self.version = self.directory.version
 
+        # None for the original format, see pysme.nlte_compact
+        self._compact = read_compact_header(self.directory)
+
         # Check atmosphere compatibility
         if "atmosphere_grid" in self.directory.key:
             self.atmosphere_grid = self.directory["atmosphere_grid"][0]
@@ -338,7 +346,8 @@ class Grid:
         self._feh = self.directory["feh"]
         self._xfe = self.directory["abund"]
         # The position of the models in the datafile
-        self._keys = self.directory["models"].astype("U")
+        model_key = "models" if self._compact is None else "model_index"
+        self._keys = self.directory[model_key].astype("U")
 
         try:
             depth_name = str.lower(sme.atmo.interp)
@@ -402,6 +411,25 @@ class Grid:
         self._cache_grid_metadata()
         self._refresh_matching(sme, key=self._matching_cache_key(sme))
 
+    def _record_shape(self):
+        """Shape of a stored record: from the header of a compact grid, else of
+        the first grid node that has a record"""
+        if self._compact is not None:
+            return self._compact[1]
+        for name in self._keys.flat:
+            try:
+                return self._read_model(name).shape
+            except KeyError:
+                continue
+        raise KeyError("The NLTE grid has no model record")
+
+    def _read_model(self, name):
+        """Departure coefficients of one stored model, shape (nrows, ndepth)"""
+        record = self.directory[name]
+        if self._compact is None:
+            return record
+        return decompress_record(record, self._compact[1])
+
     def _set_linelist_view(self, sme):
         if "use_indices" in sme.linelist._lines.columns:
             use_indices = np.asarray(sme.linelist["use_indices"], dtype=bool)
@@ -440,7 +468,15 @@ class Grid:
                 self.selection = "levels"
 
     def _matching_cache_key(self, sme):
-        base = id(sme.linelist._lines)
+        table = sme.linelist._lines
+        # The keys identify a table by its id, which Python can give to a new
+        # table once the old one is gone. So hold on to the table, and forget
+        # the matches when another one comes.
+        if table is not getattr(self, "_matched_table", None):
+            self._match_cache.clear()
+            self._active_match_key = None
+            self._matched_table = table
+        base = id(table)
         if "use_indices" in sme.linelist._lines.columns:
             use_indices = np.asarray(sme.linelist["use_indices"], dtype=bool)
             packed = np.packbits(use_indices, bitorder="little").tobytes()
@@ -604,7 +640,7 @@ class Grid:
     def _node_array(self, f, g, t, x):
         """Coefficients of one grid node, or None if the grid has no record"""
         try:
-            return np.asarray(self.directory[self._keys[f, g, t, x]])
+            return np.asarray(self._read_model(self._keys[f, g, t, x]))
         except KeyError:
             return None
 
@@ -764,7 +800,7 @@ class Grid:
 
         # Read the models with those parameters, and store depth and level
         # Create storage array
-        ndepths, nlevel = self.directory[self._keys[0, 0, 0, 0]].shape
+        ndepths, nlevel = self._record_shape()
         nabund = len(x)
         nteff = len(t)
         ngrav = len(g)
@@ -780,7 +816,7 @@ class Grid:
         ):
             model = self._keys[f[l], g[k], t[j], x[i]]
             try:
-                self.bgrid[:, :, i, j, k, l] = self.directory[model]
+                self.bgrid[:, :, i, j, k, l] = self._read_model(model)
             except KeyError:
                 warnings.warn(
                     f"Missing Model for element {self.elem}: T={self._teff[t[j]]}, logg={self._grav[g[k]]}, feh={self._feh[f[l]]}, abund={self._xfe[x[i]]:.2f}"
@@ -799,7 +835,11 @@ class Grid:
         # Remap the previous indices into a collapsed sequence
         # level_labels = level_labels[iused]
         if self.iused is not None:
-            self.bgrid = self.bgrid[self.iused, ...]
+            used = self.iused
+            if self._compact is not None:
+                # rows of the stored (level-deduplicated) records
+                used = self._compact[0][used]
+            self.bgrid = self.bgrid[used, ...]
         else:
             self.bgrid = self.bgrid[False]
 
@@ -1261,7 +1301,7 @@ class NLTE(Collection):
             "bool: if True, (1) departure coefficients are never extrapolated in teff, logg, monh or the relative abundance (outside the grid the element is computed in LTE, "
             "or an error in strict mode), (2) log b is interpolated along depth, (3) nodes of the grids that were not computed (b = 1 at all levels and depths, or no record) are filled "
             "from computed neighbours (at most 2 missing in a row) and cells that depend on nodes that cannot be filled are treated as outside the grid. "
-            "If False (default) the interpolation is as in PySME 1.3.0rc4"),
+            "If False (default) the interpolation extrapolates linearly in the stellar parameters and uses a cubic spline along depth."),
         ("solar", None, this, this, "str: defines which default to use as the solar metallicitiies"),
         ("abund_format", "H=12", astype(str), this, "str: which abundance format to use for comparison"),
         ("selection", "energy", oneof("energy", "levels"), this, "str: which selection algorithm to use to match linelist and departure coefficients"),
@@ -1336,6 +1376,9 @@ class NLTE(Collection):
             # Element already in NLTE
             # Change grid if given
             if grid is not None:
+                if self.grids.get(element) != grid:
+                    # the grid that was read from the old file must not be used
+                    self.grid_data.pop(element, None)
                 self.grids[element] = grid
             return
 
@@ -1384,6 +1427,20 @@ class NLTE(Collection):
         if self.strict:
             raise exc_type(f"{message} Strict NLTE mode forbids LTE fallback.")
         logger.warning("%s", message)
+
+    def _skip_without_lines(self, grid, elem):
+        """No line of the current line list is in the NLTE grid of elem.
+
+        There is nothing to correct in this call. The element stays in the NLTE
+        setup, because a later line list may have its lines.
+        """
+        # Warn once, not for every part of a split line list or every iteration
+        if self.strict or not getattr(grid, "no_lines_warned", False):
+            self._handle_lte_fallback(
+                RuntimeError,
+                f"No {elem} NLTE lines found in this line list.",
+            )
+        grid.no_lines_warned = True
 
     # @profile
     def update_coefficients(self, sme, dll, lfs_nlte, line_index_map=None):
@@ -1455,20 +1512,13 @@ class NLTE(Collection):
             logger.info("Running in NLTE: %s", ", ".join(self.elements))
 
         # Call each element to update and return its set of departure coefficients
-        marked_for_removal = []
         for elem in self.elements:
             # Call function to retrieve interpolated NLTE departure coefficients
             # the abundances for NLTE are handled in the H-12 format
             grid = self.get_grid(sme, elem, lfs_nlte)
 
             if not np.any(grid.iused):
-                # No lines are found for this element
-                # remove it from the elements after this loop
-                self._handle_lte_fallback(
-                    RuntimeError,
-                    f"No {elem} NLTE lines found, removing it from NLTE calculations.",
-                )
-                marked_for_removal += [elem]
+                self._skip_without_lines(grid, elem)
                 continue
             grid.set_safe_interpolation(self.safe_interpolation)
             try:
@@ -1485,11 +1535,7 @@ class NLTE(Collection):
                 continue
             grid.coverage_warned = None
             if bmat is None or grid.linerefs.size == 0:
-                self._handle_lte_fallback(
-                    RuntimeError,
-                    f"No {elem} NLTE lines found, removing it from NLTE calculations.",
-                )
-                marked_for_removal += [elem]
+                self._skip_without_lines(grid, elem)
                 continue
             else:
                 # Put corrections into the nlte_b matrix, don't cache the data
@@ -1510,8 +1556,6 @@ class NLTE(Collection):
                                 # SMElib and was removed during line-list import.
                                 continue
                         dll.InputDepartureCoefficients(bmat[:, lr], smelib_index)
-        for elem in marked_for_removal:
-            self.remove_nlte(elem)
 
         return sme
 

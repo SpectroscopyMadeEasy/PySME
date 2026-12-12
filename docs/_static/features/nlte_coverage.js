@@ -74,7 +74,6 @@
 
   // Text and legend of both settings lie on top of each other and only one is visible, so that
   // the plot stays at the same height when the setting or [M/H] changes.
-  const textStack = html("div", "nc-stack", host);
   const legendStack = html("div", "nc-stack", host);
   const plot = html("div", "nc-plot", host);
   const tip = html("div", "nc-tip", host);
@@ -101,16 +100,11 @@
          [square("--c-full"), "NLTE, all corners computed"], [square("--c-filled"), "NLTE, using filled nodes"], [dashed, "boundary of NLTE"]],
   };
 
-  const TEXT = {
-    off: "Off: every node is used as data, including those where no model was computed (b = 1), and outside the grid axes the coefficients are extrapolated linearly, both quietly. Between two [M/H] planes, the nodes of both are used.",
-    on: "On: only computed nodes are used, plus holes of at most 2 missing nodes in a row, filled from their neighbours. Everywhere else the element is computed in LTE, with a warning; nothing is extrapolated. Between two [M/H] planes, a cell is NLTE only if both cover it.",
-  };
   const views = [];
   for (const key of ["off", "on"]) {
-    const text = html("p", "nc-text", textStack, TEXT[key]);
     const legend = html("div", "nc-legend", legendStack);
     legend.innerHTML = LEGEND[key].map(([i, l]) => `<span>${i}${l}</span>`).join("");
-    views.push([text, key === "on"], [legend, key === "on"]);
+    views.push([legend, key === "on"]);
   }
 
   function axes(svg) {
@@ -168,7 +162,7 @@
           else [fill, message] = ["var(--c-only)", "all corners hold b = 1: the result is b = 1, quietly"];
         } else if (nc === total) [fill, message] = ["var(--c-full)", `NLTE from ${total} computed nodes`];
         else if (covered) [fill, message] = ["var(--c-filled)", "NLTE using filled nodes"];
-        else [fill, message] = ["transparent", "not covered: LTE, with a warning"];
+        else [fill, message] = ["transparent", "not covered: LTE with warning"];
         const r = el("rect", { x: X(T[t + 1]), y: Y(G[g]), width: X(T[t]) - X(T[t + 1]) + 0.4, height: Y(G[g + 1]) - Y(G[g]) + 0.4, style: `fill:${fill}`,
           "data-cell": `${g},${first + t}`, "data-covered": covered ? 1 : 0 }, svg);
         hover(r, `Teff ${T[t]}–${T[t + 1]} K, log g ${G[g]}–${G[g + 1]}\n${message}`);

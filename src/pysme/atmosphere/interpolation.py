@@ -117,6 +117,7 @@ class AtmosphereInterpolator:
         atmo.depth = depth
         atmo.interp = interp
         atmo.geom = geom
+        atmo.geom_auto = self.geom is None
         if radius is not None:
             atmo.radius = radius
         atmo.source = self.source
