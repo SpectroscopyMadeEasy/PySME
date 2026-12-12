@@ -2380,13 +2380,14 @@ class Synthesizer:
         # Fit continuum and radial velocity
         # And interpolate the flux onto the wavelength grid
         if radial_velocity_mode == "robust":
-            cscale, cscale_unc, vrad, vrad_unc = match_rv_continuum(
-                sme, segments, wmod, smod
+            cscale, cscale_unc, vrad, vrad_unc, vrad_ok = match_rv_continuum(
+                sme, segments, wmod, smod, return_vrad_ok=True
             )
             logger.debug("Radial velocity: %s", str(vrad))
             logger.debug("Continuum coefficients: %s", str(cscale))
         elif radial_velocity_mode == "fast":
             cscale, vrad = sme.cscale, sme.vrad
+            vrad_ok = None
         else:
             raise ValueError("Radial Velocity mode not understood")
 
@@ -2464,6 +2465,8 @@ class Synthesizer:
 
             sme.vrad = np.asarray(vrad)
             sme.vrad_unc = np.asarray(vrad_unc)
+            if vrad_ok is not None:
+                sme.vrad_ok = np.asarray(vrad_ok)
             nlte_flags = dll.GetNLTEflags()
             if smelib_line_mask is None or len(nlte_flags) != np.count_nonzero(
                 smelib_line_mask

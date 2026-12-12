@@ -761,10 +761,15 @@ def apply_radial_velocity(wave, wmod, smod, vrad, segments, copy=False):
     if vrad is None:
         return smod
     for il in segments:
+        # Dec 2026: the shifted grid is a new array. Shifting wmod in place
+        # made the second call in apply_radial_velocity_and_continuum_synth
+        # (for the continuum) shift it again, so CMOD was placed at twice
+        # the velocity, and sme.wmod (a shallow copy) ended at 2*vrad.
+        w = wmod[il]
         if vrad[il] is not None:
             rv_factor = np.sqrt((1 + vrad[il] / c_light) / (1 - vrad[il] / c_light))
-            wmod[il] *= rv_factor
-        smod[il] = np.interp(wave[il], wmod[il], smod[il])
+            w = w * rv_factor
+        smod[il] = np.interp(wave[il], w, smod[il])
     return smod
 
 
@@ -878,6 +883,7 @@ def determine_radial_velocity(
     cscale=None,
     whole=False,
     least_squares_kwargs=None,
+    info=None,
 ):
     """
     Calculate radial velocity by using cross correlation and
@@ -900,6 +906,13 @@ def determine_radial_velocity(
     ------
     ValueError
         if sme.vrad_flag is not recognized
+
+    info : dict, optional
+        if given, filled with "sigma" (formal uncertainty of the fitted
+        velocity in km/s, scaled by the reduced chi^2; inf if the residuals
+        do not depend on the velocity) and "status" (0 = ok, 1 = the least
+        squares fit failed, 2 = the velocity is at the edge of the bounds)
+        when the velocity is fitted (Dec 2026, see check_segment_velocities)
 
     Returns
     -------
@@ -1050,6 +1063,7 @@ def determine_radial_velocity(
             corr = np.sum(corrs_interp, axis=0)
 
             # Concatenate the segments for the last step
+            seg_id = np.concatenate([np.full(len(xi), i) for i, xi in enumerate(x_obs)])
             mask = np.concatenate(mask)
             mask_wider = np.concatenate(mask_wider)
             x_obs = np.concatenate(x_obs)
@@ -1063,39 +1077,134 @@ def determine_radial_velocity(
         # Retrieve the initial cross correlation guess
         offset = np.argmax(corr)
         rvel = x_shift[offset]
-
-        # Normalize the spectra to 1
-        y_obs = y_obs / np.nanpercentile(y_obs, 95)
-        y_obs -= 1
-        y_syn = y_syn / np.nanpercentile(y_syn, 95)
-        y_syn -= 1
-
-        # Apply mask
-        y_obs[~mask] = 0
-        y_syn[~mask_wider] = 0
-        u_obs = u_obs.copy()
-        u_obs[~mask] = 1
+        if sme.vrad_flag == "each":
+            seg_id = np.zeros(len(x_obs), dtype=int)
 
         # Then minimize the least squares for a better fit
         # as cross correlation can only find
+        #
+        # Residuals (Dec 2026): at each trial velocity a continuum scale,
+        # linear in wavelength and separate for each segment, is fitted to
+        # the line points by weighted least squares, as IDL sme_crvmatch
+        # (discrep) does. Before, both spectra were divided by their 95th
+        # percentile, which in line-rich spectra is not the continuum level
+        # (AU Mic: model 0.63-0.89, observation 0.85-0.95); the mismatch
+        # dominated chi^2, whose minimum then lay far from the velocity the
+        # cross correlation had found (-22..+123 km/s instead of 52).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w_obs = np.where(mask, 1 / u_obs, 0.0)
+        w_obs = np.nan_to_num(w_obs, nan=0, posinf=0, neginf=0)
+        yw = np.nan_to_num(y_obs) * w_obs
+        tell_arr = np.broadcast_to(tell, x_obs.shape)
+        blocks = []
+        for i in np.unique(seg_id):
+            sel = np.flatnonzero((seg_id == i) & (w_obs > 0))
+            if len(sel) > 0:
+                blocks.append((sel, x_obs[sel] - x_obs[sel].mean()))
+
         def func(rv):
             rv_factor = np.sqrt((1 - rv / c_light) / (1 + rv / c_light))
-            shifted = interpolator(x_obs * rv_factor)
-            resid = (y_obs - shifted * tell) / u_obs
-            resid[~mask] = 0
-            resid = np.nan_to_num(resid, copy=False, nan=0, posinf=0, neginf=0)
-            return resid
-
-        interpolator = lambda x: np.interp(x, x_syn, y_syn)
+            model = np.interp(x_obs * rv_factor, x_syn, y_syn) * tell_arr
+            resid = np.zeros(len(x_obs))
+            for sel, dx in blocks:
+                a = np.column_stack((model[sel], model[sel] * dx)) * w_obs[sel, None]
+                coef, *_ = np.linalg.lstsq(a, yw[sel], rcond=None)
+                resid[sel] = yw[sel] - a @ coef
+            return np.nan_to_num(resid, copy=False, nan=0, posinf=0, neginf=0)
         try:
             res = least_squares(func, x0=rvel, **least_squares_kwargs)
             rvel = res.x[0]
+            if info is not None:
+                # Formal uncertainty from the Jacobian of the raw residuals
+                # (Dec 2026): sigma^2 = chi2/(m-1) / sum(J^2).
+                m = int(np.count_nonzero(mask))
+                jj = float(np.sum(res.jac[:, 0] ** 2))
+                chi2 = float(np.sum(res.fun**2))
+                if m > 1 and jj > 0 and np.isfinite(chi2):
+                    info["sigma"] = float(np.sqrt(chi2 / (m - 1) / jj))
+                else:
+                    info["sigma"] = np.inf
+                if not res.success:
+                    info["status"] = 1
+                elif res.active_mask[0] != 0:
+                    info["status"] = 2
+                else:
+                    info["status"] = 0
         except ValueError:
             logger.warning(f"Could not determine radial velocity for segment {segment}")
+            if info is not None:
+                info["sigma"] = np.inf
+                info["status"] = 1
     return rvel
 
 
-def match_rv_continuum(sme, segments, x_syn, y_syn):
+def check_segment_velocities(vrad, sigma, status, vrad_init):
+    """
+    Find segments without a usable radial velocity and replace their
+    velocity by the mean of the others (Dec 2026, same rules as IDL
+    sme_func_vrad_check). A segment fails when
+
+    * the fit failed (status 1) or ended at the edge of the bounds (status 2),
+    * sigma is infinite, or above 1 km/s and above 10 times the median sigma,
+    * with at least 3 segments left, its velocity differs from their median
+      by more than max(5*1.4826*MAD, 5*sigma, 2 km/s).
+
+    A NaN sigma means unknown (user-supplied velocity function): the sigma
+    tests are skipped for that segment.
+
+    Parameters
+    ----------
+    vrad, sigma, vrad_init : array of size (nseg,)
+        fitted velocities, their uncertainties, and the velocities before the fit
+    status : array of size (nseg,)
+
+    Returns
+    -------
+    vrad : array of size (nseg,)
+        velocities, failed segments replaced by the mean of the good ones
+        (by their initial values if no segment is good)
+    ok : array of int of size (nseg,)
+        1 for measured, 0 for replaced velocities
+    """
+    vrad = np.asarray(vrad, dtype=float).copy()
+    sigma = np.asarray(sigma, dtype=float)
+    status = np.asarray(status)
+    known = ~np.isnan(sigma)
+    fin = np.isfinite(sigma)
+    bad = (status != 0) | (known & ~fin)
+    if np.any(fin):
+        sigmed = np.median(sigma[fin])
+        bad |= fin & (sigma > 1) & (sigma > 10 * sigmed)
+    good = ~bad
+    if np.count_nonzero(good) >= 3:
+        vmed = np.median(vrad[good])
+        mad = 1.4826 * np.median(np.abs(vrad[good] - vmed))
+        tol = np.maximum(max(5 * mad, 2.0), np.where(fin, 5 * sigma, 0))
+        bad |= np.abs(vrad - vmed) > tol
+        good = ~bad
+    ok = good.astype(int)
+    if np.any(bad):
+        if np.any(good):
+            vsub = np.mean(vrad[good])
+            vrad_bad = vrad[bad].copy()
+            vrad[bad] = vsub
+            how = "the mean of the other segments"
+        else:
+            vrad_bad = vrad[bad].copy()
+            vrad[bad] = np.asarray(vrad_init, dtype=float)[bad]
+            vsub = vrad[bad][0]
+            how = "the initial value"
+        segs = ", ".join(
+            f"{i} ({v:.2f})" for i, v in zip(np.flatnonzero(bad), vrad_bad)
+        )
+        logger.warning(
+            "No usable radial velocity in segment(s) %s; set to %s, %.2f km/s",
+            segs, how, vsub,
+        )
+    return vrad, ok
+
+
+def match_rv_continuum(sme, segments, x_syn, y_syn, return_vrad_ok=False):
     """
     Match both the continuum and the radial velocity of observed/synthetic spectrum
 
@@ -1111,6 +1220,11 @@ def match_rv_continuum(sme, segments, x_syn, y_syn):
         wavelength of the synthetic spectrum
     y_syn : array of size (n,)
         intensitz of the synthetic spectrum
+
+    return_vrad_ok : bool, optional
+        also return vrad_ok (array of size (nseg,): 1 = velocity measured,
+        0 = replaced by the mean of the other segments; None unless
+        vrad_flag is "each" and all segments are fitted)
 
     Returns
     -------
@@ -1134,7 +1248,10 @@ def match_rv_continuum(sme, segments, x_syn, y_syn):
     vrad, vrad_unc, cscale, cscale_unc = null_result(
         sme.nseg, sme.cscale_degree, sme.cscale_type
     )
+    vrad_ok = None
     if sme.cscale_flag == "none" and sme.vrad_flag == "none":
+        if return_vrad_ok:
+            return cscale, cscale_unc, vrad, vrad_unc, vrad_ok
         return cscale, cscale_unc, vrad, vrad_unc
 
     if np.isscalar(segments):
@@ -1166,9 +1283,13 @@ def match_rv_continuum(sme, segments, x_syn, y_syn):
     elif sme.vrad_flag == "fix":
         vrad[segments] = sme.vrad[segments]
     elif sme.vrad_flag == "each":
+        sigma = np.full(sme.nseg, np.nan)
+        status = np.zeros(sme.nseg, dtype=int)
         for s in segments:
             # We only use the continuum mask for the continuum fit,
             # we need the lines for the radial velocity
+            info = {}
+            kwargs = {} if callable(sme.vrad_flag) else {"info": info}
             vrad[s] = radial_velocity(
                 sme,
                 x_syn[s],
@@ -1177,7 +1298,18 @@ def match_rv_continuum(sme, segments, x_syn, y_syn):
                 cscale[s],
                 whole=False,
                 least_squares_kwargs=least_squares_kwargs,
+                **kwargs,
             )
+            sigma[s] = info.get("sigma", np.nan)
+            status[s] = info.get("status", 0)
+        # Check the velocities when all segments were fitted (Dec 2026);
+        # the continuum below is then fitted at the replaced velocities.
+        if sme.nseg > 0 and set(np.arange(sme.nseg)) <= set(np.atleast_1d(segments)):
+            vrad_init = np.zeros(sme.nseg)
+            v0 = np.atleast_1d(np.asarray(sme.vrad if sme.vrad is not None else 0, dtype=float))
+            if v0.size in (1, sme.nseg):
+                vrad_init[:] = v0
+            vrad[:], vrad_ok = check_segment_velocities(vrad, sigma, status, vrad_init)
     elif sme.vrad_flag == "whole":
         s = segments
         vrad[s] = radial_velocity(
@@ -1254,4 +1386,6 @@ def match_rv_continuum(sme, segments, x_syn, y_syn):
     else:
         cscale[mask] = sme.cscale[mask]
 
+    if return_vrad_ok:
+        return cscale, cscale_unc, vrad, vrad_unc, vrad_ok
     return cscale, cscale_unc, vrad, vrad_unc
