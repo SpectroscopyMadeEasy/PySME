@@ -291,6 +291,7 @@ continuum scattering, no default is decided.
 
 ### Fixed
 
+- Structures read from IDL `.inp`/`.out` files can be saved again: string arrays such as `OBS_NAME` are converted to str, and header values are made JSON-safe.
 - The abundances of atmospheres taken from a grid (`sme.atmo.abund`) counted
   [M/H] twice, since the grids store the composition of each model with [M/H]
   already applied: at [M/H] = -1, A(Fe) of a MARCS model read 5.45 instead of
