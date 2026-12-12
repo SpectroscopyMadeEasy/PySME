@@ -41,16 +41,54 @@ The grid has 6 dimensions.
     The NLTE departure coefficients describing how much
     it varies from the LTE calculation
 
-We then perform linear interpolation to the stellar parameters
-we want to model. And we then perform a cubic spline fit to the depth scale
-of the model atmosphere we specified (See [](atmosphere)).
+For each grid model, we first interpolate the departure coefficients to the
+depth scale of the model atmosphere (see [](atmosphere)). We then perform linear
+interpolation to the stellar parameters and the abundance we want to model.
 
-We then use the linelist to find only the relevant transitions in the grid,
-and pass the departure coefficients for each line to the C library.
+### Safe interpolation (off by default)
+
+By default PySME interpolates the coefficients along depth with a cubic spline,
+extrapolates linearly outside the grid in `teff`, `logg`, `monh` and the
+relative abundance, and uses grid nodes that were never computed as if they
+were data. These can give negative coefficients, use values
+the grid does not provide, or pull the coefficients towards LTE without a
+message. The option
+
+```python
+sme.nlte.safe_interpolation = True
+```
+
+changes three things. It is off by default and planned as the default in a later
+version.
+
+```{raw} html
+<link rel="stylesheet" href="../_static/features/nlte_coverage.css">
+<div id="nlte-coverage"></div>
+<script src="../_static/features/nlte_coverage_data.js"></script>
+<script src="../_static/features/nlte_coverage.js"></script>
+```
+
+With the option on, PySME does the following.
+
+- **No extrapolation.** If `teff`, `logg`, `monh` or the relative abundance is
+  outside the grid, the element is computed in LTE (see
+  [](#fallback-behaviour-and-strict-mode)).
+- **Log b along depth.** PySME interpolates the logarithm of the departure
+  coefficients to the depth scale of the model atmosphere. The coefficients can
+  change by many orders of magnitude between depth points, and unlike the cubic
+  spline of the default, this will not produce negative values.
+- **Holes in the HR diagram.** Some grid nodes have no MARCS model (for example
+  hot stars of low gravity) and hold `b = 1` or no record. PySME now fills a
+  hole of up to 2 missing nodes in a row from its computed neighbours. Where it
+  cannot, the element is computed in LTE, as outside the grid.
+
+[Coherent continuum scattering](../advance/how-to.md#how-to-include-coherent-continuum-scattering-in-the-continuum-source)
+(`continuum_scattering_mode = 2`) can be used with NLTE only when this option is on.
 
 ## Line-list indexing during NLTE synthesis
 
-PySME keeps the user's Python line list unchanged during synthesis. SMElib may
+PySME keeps all rows of the user's Python line list, in their order, during
+synthesis, and can add or update metadata columns such as `nlte_flag`. SMElib may
 discard transitions with unsupported ionization stages and stores the retained
 transitions in a compact internal line list. PySME maps indices from the
 original or dynamically selected Python line-list view to this compact SMElib
@@ -125,6 +163,16 @@ This LTE fallback currently happens in cases such as:
 
 - the line list is short-format VALD data and therefore lacks the level metadata required for NLTE matching
 - an element was requested for NLTE, but no usable NLTE lines were matched for that element in the current line list
+- with `sme.nlte.safe_interpolation = True`: the effective temperature, gravity, metallicity or relative abundance is outside the NLTE grid of an element
+- with `sme.nlte.safe_interpolation = True`: the requested point lies in a cell of the grid that depends on a node that was not computed and could not be filled (see [](#safe-interpolation-off-by-default))
+
+In the last case only the current synthesis uses LTE. The element stays in
+`sme.nlte`, and NLTE is applied again once the grid covers the parameters. The
+warning is repeated only after the parameters have been back inside the grid or
+have left it in a different direction. The lines of that element are not marked
+in `sme.nlte.flags`. A fit whose parameters cross a grid edge switches between
+NLTE and LTE there, so the synthetic spectrum can change abruptly; check the
+warnings of such fits.
 
 If you want these situations to stop the run instead of silently proceeding in LTE, enable strict mode:
 

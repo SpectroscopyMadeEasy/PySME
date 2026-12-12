@@ -12,7 +12,7 @@ from scipy.spatial import KDTree
 
 from ..abund import Abund
 from ..large_file_storage import setup_atmo
-from .atmosphere import Atmosphere as Atmo
+from .atmosphere import Atmosphere as Atmo, grid_record_abund
 from .atmosphere import AtmosphereError, AtmosphereGrid
 from .savfile import SavFile
 
@@ -598,10 +598,17 @@ class AtmosphereInterpolator:
         atmo.depth = depth
         atmo.interp = interp
         atmo.geom = geom
+        atmo.geom_auto = self.geom is None
         if radius is not None:
             atmo.radius = radius
         atmo.source = self.source
         atmo.method = "grid"
+        # Keep the coordinate used to construct this structure.  A caller may
+        # subsequently install an absolute abundance pattern whose ``monh`` is
+        # zero; retaining this value lets the synthesis layer detect that
+        # changing the abundance coordinate would request a second, unintended
+        # grid interpolation.
+        atmo.interpolation_monh = float(monh)
 
         return atmo
 
@@ -808,10 +815,11 @@ class AtmosphereInterpolator:
             abund_format = getattr(
                 self.atmo_grid, "abund_format", _field(record, "abund_format", "sme")
             )
-            return Abund(
-                monh=_field(record, "monh", 0),
-                pattern=np.array(abund, dtype=float, copy=True),
-                type=abund_format,
+            return grid_record_abund(
+                abund,
+                _field(record, "monh", 0),
+                abund_format,
+                getattr(self.atmo_grid, "_solar_abund", lambda: None)(),
             )
 
         # Check which depth scales are available in both input atmospheres.

@@ -63,13 +63,21 @@ def make_grid(fmt="sme"):
 
 @pytest.mark.parametrize("fmt", ["sme", "sme_legacy", "kurucz", "H=12"])
 def test_grid_record_honors_format(fmt):
-    pattern = Abund(pattern="grevesse2007", monh=0)(raw=True)
+    solar = Abund(pattern="grevesse2007", monh=0)(raw=True)
+    # A grid stores the composition of each model: the metals of the [M/H] = -2
+    # record are already scaled, and Mg is enhanced by 0.4 dex.
+    poor = solar.copy()
+    poor[2:] -= 2
+    poor[11] += 0.4
     grid = make_grid(fmt)
-    grid["abund"] = Abund.totype(pattern, fmt, raw=True)
-    expected = pattern.copy()
-    expected[2:] -= 2
-    np.testing.assert_allclose(grid[0].abund(raw=True), expected, atol=2e-6)
-    np.testing.assert_allclose(grid[:1].abund(raw=True), expected, atol=2e-6)
+    grid["abund"][0] = Abund.totype(poor, fmt, raw=True)
+    grid["abund"][1] = Abund.totype(solar, fmt, raw=True)
+    for record in (grid[0], grid[:1], grid[grid.monh < 0]):
+        np.testing.assert_allclose(record.abund(raw=True), poor, atol=2e-5)
+        assert record.abund.monh == -2
+        assert record.abund.xm["Mg"] == pytest.approx(0.4, abs=2e-5)
+        assert record.abund.xm["Fe"] == pytest.approx(0.0, abs=2e-5)
+        assert record.abund.xh["Fe"] == pytest.approx(-2.0, abs=2e-5)
     assert grid.ndep == 3
 
 
@@ -120,6 +128,39 @@ def test_raw_idl_grid_legacy_metadata(monkeypatch, tmp_path, empty_sav_cache):
     assert result[0].abund()["He"] == pytest.approx(10.927363695, abs=1e-6)
     assert SavFile(path) is result
     assert len(calls) == 1
+
+
+def test_raw_idl_grid_cache_stays_readable_by_pysme_12(
+        monkeypatch, tmp_path, empty_sav_cache):
+    """The converted download cache is shared with PySME 1.2.x in ~/.sme.
+
+    1.2.x rejects the 'sme_legacy' label, so the file must say 'sme' while the
+    grid in memory keeps the identified format.
+    """
+    grid = make_grid()
+    raw = dict(atmo_grid_maxdep=3, atmo_grid_natmo=2,
+               atmo_grid=grid.view(np.recarray))
+    monkeypatch.setattr("pysme.atmosphere.savfile.readsav", lambda _: raw)
+    path = tmp_path / "marcs.sav"
+    path.write_bytes(b"synthetic IDL input")
+    cached = tmp_path / "cached.npz"
+
+    class FakeStorage:
+        def get_url(self, key):
+            return key
+
+        def move_to_cache(self, fname, key=None):
+            cached.write_bytes(Path(fname).read_bytes())
+
+    result = SavFile(path, source="marcs.sav", lfs=FakeStorage())
+    assert result.abund_format == "sme_legacy"
+    assert result[0].abund()["He"] == pytest.approx(10.927363695, abs=1e-6)
+    with np.load(cached) as stored:
+        assert stored["header"]["abund_format"][()] == "sme"
+        np.testing.assert_array_equal(stored["data"]["abund"], grid["abund"])
+    reloaded = SavFile(cached)
+    assert reloaded.abund_format == "sme_legacy"
+    assert reloaded[0].abund()["He"] == pytest.approx(10.927363695, abs=1e-6)
 
 
 def test_mixed_helium_formats_rejected(tmp_path, empty_sav_cache):

@@ -36,7 +36,8 @@ sme = solve(
 - `dynamic_param` is still accepted as a legacy alias, but it is deprecated.
 - For abundance keys (for example `"abund Mg"`), return the **final abundance**
   you want in the usual abundance scale. PySME applies the internal
-  `monh` conversion for you when writing into `sme.abund`.
+  `monh` conversion for you when writing into `sme.abund`. H and He are not
+  shifted by `monh`.
 
 ## Example 1: Tie `vmic` to `teff` and `logg`
 
@@ -61,7 +62,7 @@ state at each iteration.
 from pysme.abund import Abund
 from pysme.solve import solve
 
-solar_mg = Abund.solar()["Mg"]
+solar_mg = Abund.solar().A["Mg"]
 
 # Target relation: [Mg/Fe] = +0.20  ->  A(Mg) = A_sun(Mg) + [M/H] + 0.20
 derived = {

@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import logging
+import warnings
 from os.path import dirname
 
 import numpy as np
@@ -33,6 +35,33 @@ def _make_free_abundance_sme():
     assert sme.abund.get_pattern(type="H=12")["Ti"] == pytest.approx(pattern_ti)
 
     return sme, pattern_ti, effective_ti
+
+
+@pytest.mark.parametrize("monh", [-2.0, 0.0, 0.3])
+@pytest.mark.parametrize("fe", [0.0, 0.2])
+def test_nlte_abundance_bounds_are_the_grid_range(monkeypatch, monh, fe):
+    """A free NLTE abundance can take the [X/Fe] values of its grid, at any [M/H]"""
+    sme = SME_Struct()
+    sme.teff, sme.logg, sme.monh = 5000, 2.5, monh
+    sme.atmo.method = "embedded"
+    sme.abund = Abund(monh=monh, pattern="solar")
+    sme.abund.xm["Fe"] = fe
+    sme.nlte.set_nlte("Na", "na.grd")
+    sme.nlte.set_nlte("Fe", "fe.grd")
+    axes = {"na.grd": [-2.0, 0.0, 2.0], "fe.grd": [0.0]}
+    monkeypatch.setattr("pysme.solve.DirectAccessFile", lambda name: {"abund": np.array(axes[name])})
+    solver = SME_Solver()
+    solver.parameter_names = ["abund Na", "abund Fe"]
+    monkeypatch.setattr(solver.lfs_nlte, "get", lambda name: name)
+
+    low, high = solver.get_bounds(sme)
+    bounds = np.column_stack((low, high))  # one row per parameter
+
+    for value, xfe in zip(bounds[0], (-2.0, 2.0)):
+        sme["abund Na"] = value
+        assert sme.abund.get_xm("Na") - sme.abund.get_xm("Fe") == pytest.approx(xfe, abs=1e-6)
+    # The Fe grid has a single value, which does not limit the Fe abundance
+    assert bounds[1] == pytest.approx(Abund.solar()["Fe"] + np.array([-1, 1]))
 
 
 def test_simple():
@@ -167,6 +196,52 @@ def test_solver_derived_abundance_uses_effective_scale_for_capitalized_key(monke
 
     assert captured["effective_ti"] == pytest.approx(4.25)
     assert captured["pattern_ti"] == pytest.approx(4.25 - sme.monh)
+
+
+@pytest.mark.parametrize("element, target", [("Ca", 4.50), ("He", 10.93)])
+def test_solver_derived_abundance_is_the_final_abundance(
+    monkeypatch, caplog, tmp_path, element, target
+):
+    """derived_param returns A(X): He is not shifted by [M/H], Ca is."""
+    sme = SME_Struct()
+    sme.monh = -2.0
+    sme.abund = Abund(monh=sme.monh, pattern="asplund2021")
+    solver = SME_Solver()
+    solver.parameter_names = ["monh"]
+    solver.derived_param = {f"abund {element}": lambda s: target}
+    solver.progressbar = _DummyProgressBar()
+    solver.progressbar_jacobian = _DummyProgressBar()
+
+    captured = {}
+
+    def fake_synthesize_spectrum(local_sme, **_kwargs):
+        captured["A"] = local_sme.abund.get_A(element)
+        raise RuntimeError("stop after assignment")
+
+    monkeypatch.setattr(
+        solver.synthesizer, "synthesize_spectrum", fake_synthesize_spectrum
+    )
+
+    with caplog.at_level(logging.INFO, logger="pysme.solve"):
+        with warnings.catch_warnings():
+            # PySME's own code must not use the ambiguous abundance setter.
+            warnings.filterwarnings("error", message="Direct abundance assignment")
+            with pytest.raises(RuntimeError, match="stop after assignment"):
+                solver._residuals(
+                    np.array([sme.monh]),
+                    sme,
+                    spec=np.array([[0.0]]),
+                    uncs=np.array([[1.0]]),
+                    mask=np.array([True]),
+                    segments=[0],
+                )
+
+    assert captured["A"] == pytest.approx(target)
+    assert f"abund {element}(derived)={target:.4f}" in caplog.text
+
+    path = str(tmp_path / "derived.sme")
+    sme.save(path)
+    assert SME_Struct.load(path).abund.get_A(element) == pytest.approx(target)
 
 
 def test_prepared_synthesis_is_limited_to_stable_abundance_only_state():

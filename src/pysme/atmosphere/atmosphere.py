@@ -11,6 +11,7 @@ from ..data_structure import (
     CollectionFactory,
     absolute,
     array,
+    asbool,
     asfloat,
     asstr,
     lowercase,
@@ -26,6 +27,16 @@ class AtmosphereError(RuntimeError):
     """Something went wrong with the atmosphere interpolation"""
 
 
+_as_geom = uppercase(oneof("PP", "SPH", None))
+
+
+def _set_geom(self, value):
+    """A geometry set by hand replaces one that was chosen automatically."""
+    value = _as_geom(self, value)  # a refused value changes nothing
+    self.geom_auto = False
+    return value
+
+
 @CollectionFactory
 class Atmosphere(Collection):
     """
@@ -34,6 +45,9 @@ class Atmosphere(Collection):
     i.e. temperature etc in the different layers
     as well as stellar parameters and abundances
     """
+
+    # for objects pickled before the field existed
+    _geom_auto = False
 
     # fmt: off
     _fields = [
@@ -45,8 +59,13 @@ class Atmosphere(Collection):
         ("source", "marcs2012.sav", this, this, "str: datafile name of this data, or atmosphere grid/file"),
         ("method", "grid", lowercase(oneof("grid", "routine", "embedded")), this,
             "str: whether the data source is a grid or a fixed atmosphere"),
-        ("geom", "PP", uppercase(oneof("PP", "SPH", None)), this,
-            "str: the geometry of the atmopshere model"),
+        ("interpolation_monh", None, this, this,
+            "float or None: [M/H] used for the most recent grid interpolation"),
+        ("geom", None, _set_geom, this,
+            "str or None: geometry, 'PP' (plane-parallel), 'SPH' (spherical) or None (a grid "
+            "interpolation chooses). After an interpolation it holds the geometry of the model"),
+        ("geom_auto", False, asbool, this,
+            "bool: geom was chosen by the last grid interpolation, and the next one chooses again"),
         ("radius", 0, asfloat, this, "float: radius of the spherical model"),
         ("height", None, array(None, "f8"), this, "array: height of the spherical model"),
         ("opflag", [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], array(20, int), this,
@@ -80,6 +99,9 @@ class Atmosphere(Collection):
         if "geom" in kwargs.keys() and kwargs["geom"] == "":
             kwargs["geom"] = None
         super().__init__(**kwargs)
+        # after geom, whatever the order of the arguments
+        if "geom_auto" in kwargs:
+            self.geom_auto = kwargs["geom_auto"]
         self.abund = Abund(monh=monh, pattern=abund, type=abund_format)
 
     @property
@@ -146,6 +168,34 @@ class Atmosphere(Collection):
         return obj
 
 
+def grid_record_abund(abund, monh, abund_format, solar=None):
+    """Abundances of one record of an atmosphere grid
+
+    The grids store the composition of each model, so [M/H] is already applied
+    to the metals, whereas `Abund` adds `monh` to the metals of its pattern.
+
+    Parameters
+    ----------
+    abund : array
+        abundances as stored in the grid, in `abund_format`
+    monh : float
+        [M/H] of the record
+    abund_format : str
+        abundance format of the grid
+    solar : array, optional
+        abundances of a [M/H] = 0 record of the same grid, the reference of
+        [X/H] and [X/M]. Without it the record is its own reference.
+    """
+    pattern = Abund.fromtype(abund, abund_format, raw=True)
+    pattern[2:] -= monh
+    result = Abund(monh=monh, pattern=pattern, type="H=12")
+    result.type = abund_format
+    if solar is not None:
+        reference = Abund.fromtype(solar, abund_format, raw=True)
+        result._set_reference_metadata(reference, is_solar=True)
+    return result
+
+
 @CollectionFactory
 class AtmosphereGrid(np.recarray):
     """
@@ -203,6 +253,7 @@ class AtmosphereGrid(np.recarray):
         data.source = ""
         data.citation_info = ""
         data.abund_format = "sme"
+        data.solar_abund = None
         data.info = ""
         return data
 
@@ -216,6 +267,7 @@ class AtmosphereGrid(np.recarray):
         self.source = getattr(obj, "source", "")
         self.citation_info = getattr(obj, "citation_info", "")
         self.abund_format = getattr(obj, "abund_format", "sme")
+        self.solar_abund = getattr(obj, "solar_abund", None)
         self.info = getattr(obj, "info", "")
 
     def __reduce__(self):
@@ -254,17 +306,39 @@ class AtmosphereGrid(np.recarray):
         one record is returned"""
         cls = self.__class__
         value = super().__getitem__(key)
+        if isinstance(value, cls) and value.dtype.names is not None:
+            # a selection of records may leave no [M/H] = 0 record
+            value.solar_abund = self._solar_abund()
         if isinstance(value, cls) and value.size == 1:
             value = value[0]
 
         if isinstance(value, (np.record, np.void)):
             kwargs = {s: value[s] for s in value.dtype.names}
+            abund = kwargs.pop("abund")
             kwargs["abund_format"] = self.abund_format
             value = Atmosphere(**kwargs)
+            value.abund = grid_record_abund(
+                abund, value.monh, self.abund_format, self._solar_abund()
+            )
         if isinstance(value, (Atmosphere, cls)):
             for name in self._names:
                 setattr(value, name, getattr(self, name))
         return value
+
+    def _solar_abund(self):
+        """Composition of a [M/H] = 0 model of this grid, or None
+
+        Selections without such a model use the one of the grid they were taken
+        from, `self.solar_abund`.
+        """
+        records = self.view(np.ndarray)
+        if records.dtype.names is not None and records.ndim > 0:
+            for i in np.flatnonzero(np.abs(records["monh"]) < 1e-4):
+                abund = np.array(records["abund"][i], dtype=float)
+                # records that are still being filled in hold no hydrogen yet
+                if abund[0] > 0:
+                    return abund
+        return getattr(self, "solar_abund", None)
 
     def __str__(self):
         return self.source

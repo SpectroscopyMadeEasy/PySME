@@ -2,7 +2,7 @@
 
 For wide wavelength coverage (or many segments), using the full line list in
 every segment is expensive. PySME provides dynamic line filtering to keep only
-relevant lines per segment (see [Jian et al. (2026)](https://ui.adsabs.harvard.edu/abs/2026arXiv260504007J/abstract)).
+relevant lines per segment (see [Jian et al. (2026)](https://ui.adsabs.harvard.edu/abs/2026A&A...711A.168J/abstract)).
 
 ## Core Options
 
@@ -23,11 +23,11 @@ When `linelist_mode="dynamic"`:
    - `cdr`: `central_depth`, `line_range_s`, `line_range_e`
    - `almax`: `almax_ratio`, `line_range_s`, `line_range_e`
 2. If metadata is missing or stale, PySME updates it automatically.
-2. For each segment, PySME keeps lines that overlap the segment range
-   (with broadening margin) and pass a strength threshold.
-3. Only this reduced line subset is sent to SMElib for that segment.
+3. PySME keeps the lines that pass a strength threshold and overlap at least one
+   segment, widened by a broadening margin.
+4. It sends this one subset to SMElib for all segments.
 
-This can significantly reduce runtime for long or segmented spectra.
+This can reduce runtime for long line lists.
 
 Dynamic filtering is not the same as transfer-grid refinement. The complete
 model is:

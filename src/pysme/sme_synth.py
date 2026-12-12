@@ -19,6 +19,78 @@ logger = logging.getLogger(__name__)
 _smelib = None
 CURRENT_LIB = None
 _SMELIB_PROCESS_LOCK = RLock()
+_WINDOWS_UTF8_LOCALE_ENV = "PYSME_SMELIB_WINDOWS_UTF8_LOCALE"
+_WINDOWS_UTF8_LOCALE_WARNING_EMITTED = False
+
+
+def _env_switch_disabled(name):
+    return os.environ.get(name, "").strip().lower() in ("0", "false", "no", "off")
+
+
+def _set_windows_ucrt_ctype_utf8():
+    import ctypes
+    import locale
+
+    # SMElib and libgfortran are built against the UCRT, so change that runtime
+    # directly rather than relying on Python's locale wrapper implementation.
+    ucrt = ctypes.CDLL("ucrtbase.dll")
+    setlocale = ucrt.setlocale
+    setlocale.argtypes = (ctypes.c_int, ctypes.c_char_p)
+    setlocale.restype = ctypes.c_char_p
+    return setlocale(locale.LC_CTYPE, b".UTF-8") is not None
+
+
+def _warn_windows_utf8_locale_failure_once():
+    global _WINDOWS_UTF8_LOCALE_WARNING_EMITTED
+
+    with _SMELIB_PROCESS_LOCK:
+        if _WINDOWS_UTF8_LOCALE_WARNING_EMITTED:
+            return
+        logger.warning(
+            'PySME could not set the Windows UCRT LC_CTYPE locale to ".UTF-8". '
+            "The SMElib data path contains only ASCII characters, so PySME will "
+            "continue; non-ASCII SMElib data paths may fail on this system."
+        )
+        _WINDOWS_UTF8_LOCALE_WARNING_EMITTED = True
+
+
+def _windows_enable_utf8_locale(libpath):
+    """Enable UTF-8 narrow filenames in the shared Windows UCRT."""
+    if sys.platform != "win32" or _env_switch_disabled(_WINDOWS_UTF8_LOCALE_ENV):
+        return
+
+    # The locale is process-global and another library can change it. Reapplying
+    # the same locale before each SMElib path is harmless (setlocale is
+    # idempotent) and restores the condition required by SMElib's narrow opens.
+    try:
+        locale_enabled = _set_windows_ucrt_ctype_utf8()
+    except Exception as exc:
+        locale_enabled = False
+        failure = f"{type(exc).__name__}: {exc}"
+        cause = exc
+    else:
+        failure = "setlocale returned NULL"
+        cause = None
+
+    if locale_enabled:
+        return
+
+    try:
+        os.fsdecode(libpath).encode("ascii")
+    except UnicodeEncodeError:
+        message = (
+            'PySME could not set the Windows UCRT LC_CTYPE locale to ".UTF-8" '
+            f"({failure}), and the SMElib data path contains non-ASCII characters: "
+            f"{libpath!r}. Native SMElib file opens cannot reliably use this path. "
+            "Upgrade to Windows 10 version 1803 or newer, or install PySME in an "
+            "ASCII-only path. PYSME_SMELIB_WINDOWS_UTF8_LOCALE=0 disables the "
+            "locale attempt but is safe only when the SMElib data path is ASCII."
+        )
+        if cause is None:
+            raise RuntimeError(message)
+        raise RuntimeError(message) from cause
+
+    _warn_windows_utf8_locale_failure_once()
 
 
 @contextmanager
@@ -52,7 +124,10 @@ def ensure_smelib_ready(libfile=None):
         download_smelib()
 
     try:
-        cdll.LoadLibrary(libfile)
+        if sys.platform == "win32":
+            libtools.load_library(libfile)
+        else:
+            cdll.LoadLibrary(libfile)
     except OSError as e:
         msg = str(e)
         if sys.platform == "darwin" and (
@@ -159,7 +234,9 @@ class SME_DLL:
         """Set the path to the library"""
         if libpath is None:
             libpath = get_full_datadir()
-        libpath = normpath(libpath) + os.sep
+        libpath = normpath(libpath)
+        _windows_enable_utf8_locale(libpath)
+        libpath += os.sep
         _smelib.SetLibraryPath(libpath)
 
     def InputWaveRange(self, wfirst, wlast):
@@ -215,6 +292,71 @@ class SME_DLL:
         if msg:
             logger.warning("%s", msg)
 
+    def SetHydrogenProfileMode(self, profile="convolved"):
+        """Hydrogen line profiles: 'convolved' (default) or 'legacy' (or 1/0)."""
+        modes = {"convolved": 1, "legacy": 0}
+        mode = modes[str(profile).lower()] if isinstance(profile, str) else int(profile)
+        if not hasattr(_smelib, "SetHydrogenProfileMode"):
+            if mode != 1:
+                raise RuntimeError("h_line_profile='legacy' needs SMElib >= 6.13.22")
+            return
+        _smelib.SetHydrogenProfileMode(mode)
+
+    def GetHydrogenProfileMode(self):
+        """Hydrogen line profile mode (1 convolved, 0 legacy), None if not available."""
+        if hasattr(_smelib, "GetHydrogenProfileMode"):
+            return _smelib.GetHydrogenProfileMode()
+        return None
+
+    def SetHydrogenOccupation(self, enabled=False, neutral_scale=0.0):
+        """Occupation probabilities of H I levels (off by default); neutral_scale
+        scales the Hummer & Mihalas neutral-perturber term (0 = off)."""
+        if not hasattr(_smelib, "SetHydrogenOccupation"):
+            if enabled:
+                raise RuntimeError("h_occupation needs SMElib >= 6.13.22")
+            return
+        _smelib.SetHydrogenOccupation(int(bool(enabled)), float(neutral_scale))
+
+    def GetHydrogenOccupationMode(self):
+        """Occupation-probability mode (0 off, 1 on), None if not available."""
+        if hasattr(_smelib, "GetHydrogenOccupationMode"):
+            return _smelib.GetHydrogenOccupationMode()
+        return None
+
+    def SetHydrogenTB09(self, mode, dlo=2.0, dhi=1.5, path=""):
+        """Balmer H10-H22: blend the Stehle & Hutcheon profiles with those of
+        Tremblay & Bergeron (2009) from ``dlo`` dex below each line's last
+        tabulated Stehle density (weight 0) to ``dhi`` dex below it (weight 1).
+        mode 0 = off (default), 1 = on; ``path``: SYNSPEC's tremblay.dat.
+        Requires SMElib >= 6.13.23 for mode 1."""
+        mode = int(bool(mode))
+        if hasattr(_smelib, "SetHydrogenTB09"):
+            _smelib.SetHydrogenTB09(mode, float(dlo), float(dhi), str(path or ""))
+        elif mode:
+            raise RuntimeError("the TB09 blending (h_tb09) needs SMElib >= 6.13.23")
+
+    def GetHydrogenTB09Mode(self):
+        """0 or 1, or None if not available."""
+        if hasattr(_smelib, "GetHydrogenTB09Mode"):
+            return _smelib.GetHydrogenTB09Mode()
+        return None
+
+    def SetWavelengthMedium(self, medium):
+        """Medium of the wavelengths given to SMElib: 'air' or 'vac'.  Ignored by
+        SMElib versions before 6.13.22 (which take the continuum in vacuum and
+        hydrogen lines in air)."""
+        medium = str(medium).lower()
+        if medium not in ("air", "vac"):
+            raise ValueError("wavelength medium must be 'air' or 'vac'")
+        if hasattr(_smelib, "SetWavelengthMedium"):
+            _smelib.SetWavelengthMedium(medium)
+
+    def GetWavelengthMedium(self):
+        """'air', 'vac', 'unset', or None if not available."""
+        if hasattr(_smelib, "GetWavelengthMedium"):
+            return _smelib.GetWavelengthMedium()
+        return None
+
     def SetLineInfoMode(self, mode):
         """Set handling mode for precomputed line info (0=internal, 1=use_if_valid, 2=trust)."""
         _smelib.SetLineInfoMode(int(mode))
@@ -266,8 +408,30 @@ class SME_DLL:
         return np.asarray(strong, dtype=bool)
 
     def SetContinuumScatteringSourceMode(self, mode):
-        """Enable or disable the continuum scattering source for plane-parallel and spherical transfer."""
-        _smelib.SetContinuumScatteringSourceMode(int(bool(mode)))
+        """Select the continuum source mode for plane-parallel and spherical transfer."""
+        mode = int(mode)
+        try:
+            _smelib.SetContinuumScatteringSourceMode(mode)
+        except (RuntimeError, ValueError) as exc:
+            if mode == 2 and "mode must be 0 or 1" in str(exc).lower():
+                raise RuntimeError(
+                    "Continuum-scattering mode 2 requires SMElib >= 6.13.21"
+                ) from exc
+            raise
+
+    def GetContinuumScatteringCapabilities(self):
+        """Return the regimes supported by native continuum-scattering mode 2."""
+        getter = getattr(_smelib, "GetContinuumScatteringCapabilities", None)
+        return "LTE" if getter is None else getter()
+
+    @property
+    def _nlte_departures_safe(self):
+        # All SME_DLL instances using this extension share its native state.
+        return getattr(_smelib, "_nlte_departures_safe", None)
+
+    @_nlte_departures_safe.setter
+    def _nlte_departures_safe(self, value):
+        _smelib._nlte_departures_safe = value
 
     def SetContinuumOpacityGrid(
         self, mode="exact", base_step=1.0, rtol=1e-3, min_step=1e-3
@@ -497,14 +661,16 @@ class SME_DLL:
         index : array(int) of size (nlines,)
             indices of the lines to update relative to the overall linelist
         """
-        index = np.asarray(index, dtype=np.int16)
+        index = np.asarray(index, dtype=np.intp)
         species = species[index].astype("S8")
         atomic = atomic[index].T
 
+        # SMElib takes 32-bit indices. Selecting the lines above has already
+        # refused any index beyond the arrays, so the cast cannot wrap.
         _smelib.UpdateLineList(
             species,
             atomic,
-            index,
+            index.astype(np.intc),
         )
 
     def InputModel(self, teff, grav, vturb, atmo):
@@ -526,6 +692,8 @@ class SME_DLL:
             raise ValueError("Temperature must be positive (unit is Kelvin)")
         if vturb < 0:
             raise ValueError("Turbulence velocity must be positive or zero")
+        if str(atmo["geom"]).upper() == "SPH" and str(atmo["depth"]).upper() == "TAU":
+            return self.InputModelEx(teff, grav, vturb, atmo)
 
         motype = atmo["depth"]
         depth = atmo[motype]
@@ -546,6 +714,61 @@ class SME_DLL:
 
         _smelib.InputModel(
             teff, grav, wlstd, motype, opflag, depth, temp, xne, xna, rho, vt, **kwargs
+        )
+
+    def GetModelInputCapabilities(self):
+        """Return native geometry/depth combinations supported by SMElib."""
+        getter = getattr(_smelib, "GetModelInputCapabilities", None)
+        if getter is None:
+            return "PP:RHOX,PP:TAU,SPH:RHOX"
+        return getter()
+
+    def InputModelEx(self, teff, grav, vturb, atmo):
+        """Input a model with explicit geometry and depth scale.
+
+        This is required for combinations such as SPH+TAU.  The legacy
+        ``InputModel`` path remains unchanged for the three historical modes.
+        """
+        if teff <= 0:
+            raise ValueError("Temperature must be positive (unit is Kelvin)")
+        if vturb < 0:
+            raise ValueError("Turbulence velocity must be positive or zero")
+
+        # None is plane-parallel, as in InputModel
+        geometry = str(atmo["geom"] or "PP").upper()
+        depth_scale = str(atmo["depth"]).upper()
+        if geometry not in ("PP", "SPH"):
+            raise ValueError("geometry must be PP or SPH")
+        if depth_scale not in ("RHOX", "TAU"):
+            raise ValueError("depth must be RHOX or TAU")
+        capabilities = self.GetModelInputCapabilities()
+        supported = {item.strip() for item in capabilities.split(",") if item.strip()}
+        pair = f"{geometry}:{depth_scale}"
+        if pair not in supported:
+            raise RuntimeError(
+                f"SMElib does not support {pair}; supported model inputs are "
+                f"{capabilities}"
+            )
+        input_model_ex = getattr(_smelib, "InputModelEx", None)
+        if not callable(input_model_ex):
+            raise RuntimeError(
+                "SMElib does not export InputModelEx; refusing to use an "
+                f"unavailable {pair} input path"
+            )
+        depth = atmo[depth_scale]
+        ndepth = len(depth)
+        temp = atmo["temp"]
+        xne = atmo["xne"]
+        xna = atmo["xna"]
+        rho = atmo["rho"]
+        vt = np.full(ndepth, vturb) if np.size(vturb) == 1 else vturb
+        opflag = atmo["opflag"].astype(np.int16)
+        radius = atmo["radius"] if geometry == "SPH" else 0.0
+        height = atmo["height"] if geometry == "SPH" else None
+
+        input_model_ex(
+            teff, grav, atmo["wlstd"], geometry, depth_scale, opflag, depth,
+            temp, xne, xna, rho, vt, radius=radius, height=height
         )
 
     def InputAbund(self, abund):
@@ -867,6 +1090,7 @@ class SME_DLL:
     def ResetDepartureCoefficients(self):
         """Reset departure coefficients from any previous call, to ensure LTE as default"""
         _smelib.ResetDepartureCoefficients()
+        self._nlte_departures_safe = None
 
     def GetNLTEflags(self):
         """Get an array that tells us which lines have been used with NLTE correction
@@ -888,7 +1112,9 @@ class SME_DLL:
         """
         long_continuum_val = 1 if long_continuum else 0
 
-        res = _smelib.ContributionFunctions(mu, wave, nwmax, long_continuum_val)
+        res = _smelib.ContributionFunctions(
+            mu, wave, nwmax=nwmax, long_continuum=long_continuum_val
+        )
         table, ctable = res
         if long_continuum:
             return table, ctable

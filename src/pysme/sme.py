@@ -3,6 +3,7 @@ import logging
 import os.path
 import platform
 import sys
+import warnings
 from datetime import datetime as dt
 from enum import Enum, IntEnum, IntFlag
 
@@ -11,7 +12,7 @@ from scipy.constants import speed_of_light
 from scipy.io import readsav
 
 from . import __file_ending__, __version__, echelle, persistence
-from .abund import Abund
+from .abund import _USE_FOR_READING, Abund, _warn_old_form
 from .abund import elements as abund_elem
 from .atmosphere.atmosphere import Atmosphere
 from .data_structure import *
@@ -20,6 +21,104 @@ from .linelist.linelist import LineList
 from .nlte import NLTE
 
 logger = logging.getLogger(__name__)
+
+# BibTeX for the SME and PySME papers, newest first.
+_PYSME_CITATION_INFO = r"""
+@ARTICLE{2026A&A...711A.168J,
+    author = {{Jian}, Mingjie and {Piskunov}, Nikolai and {Valenti}, Jeff and {Xi Wang}, Ella and {Thorsbro}, Brian and {J{\"o}nsson}, Henrik and {Wehrhahn}, Ansgar},
+    title = "{PySME v1.0: Improved modelling of stellar spectra for survey-scale applications}",
+    journal = {\aap},
+    keywords = {line: formation, radiative transfer, methods: numerical, techniques: spectroscopic, stars: abundances, stars: atmospheres, Instrumentation and Methods for Astrophysics, Astrophysics of Galaxies, Solar and Stellar Astrophysics},
+    year = 2026,
+    month = jul,
+    volume = {711},
+    eid = {A168},
+    pages = {A168},
+    doi = {10.1051/0004-6361/202659986},
+    archivePrefix = {arXiv},
+    eprint = {2605.04007},
+    primaryClass = {astro-ph.IM},
+    adsurl = {https://ui.adsabs.harvard.edu/abs/2026A&A...711A.168J},
+    adsnote = {Provided by the SAO/NASA Astrophysics Data System}
+}
+@ARTICLE{2023A&A...671A.171W,
+    author = {{Wehrhahn}, A. and {Piskunov}, N. and {Ryabchikova}, T.},
+    title = "{PySME. Spectroscopy Made Easier}",
+    journal = {\aap},
+    keywords = {techniques: spectroscopic, methods: data analysis, methods: numerical, stars: fundamental parameters, stars: solar-type, Astrophysics - Solar and Stellar Astrophysics, Astrophysics - Earth and Planetary Astrophysics, Astrophysics - Instrumentation and Methods for Astrophysics},
+    year = 2023,
+    month = mar,
+    volume = {671},
+    eid = {A171},
+    pages = {A171},
+    doi = {10.1051/0004-6361/202244482},
+    archivePrefix = {arXiv},
+    eprint = {2210.04755},
+    primaryClass = {astro-ph.SR},
+    adsurl = {https://ui.adsabs.harvard.edu/abs/2023A&A...671A.171W},
+    adsnote = {Provided by the SAO/NASA Astrophysics Data System}
+}
+"""
+
+_SME_CITATION_INFO = r"""
+@ARTICLE{2017A&A...597A..16P,
+    author = {{Piskunov}, Nikolai and {Valenti}, Jeff A.},
+    title = "{Spectroscopy Made Easy: Evolution}",
+    journal = {\aap},
+    keywords = {stars: abundances, radiative transfer, stars: fundamental parameters, stars: atmospheres, techniques: spectroscopic, Astrophysics - Instrumentation and Methods for Astrophysics, Astrophysics - Solar and Stellar Astrophysics},
+    year = "2017",
+    month = "Jan",
+    volume = {597},
+    eid = {A16},
+    pages = {A16},
+    doi = {10.1051/0004-6361/201629124},
+    archivePrefix = {arXiv},
+    eprint = {1606.06073},
+    primaryClass = {astro-ph.IM},
+    adsurl = {https://ui.adsabs.harvard.edu/abs/2017A&A...597A..16P},
+    adsnote = {Provided by the SAO/NASA Astrophysics Data System}
+}
+@ARTICLE{1996A&AS..118..595V,
+    author = {{Valenti}, J.~A. and {Piskunov}, N.},
+    title = "{Spectroscopy made easy: A new tool for fitting observations with synthetic spectra.}",
+    journal = {\aaps},
+    keywords = {RADIATIVE TRANSFER, METHODS: NUMERICAL, TECHNIQUES: SPECTROSCOPIC, STARS: FUNDAMENTAL PARAMETERS, SUN: FUNDAMENTAL PARAMETERS, ATOMIC DATA},
+    year = "1996",
+    month = "Sep",
+    volume = {118},
+    pages = {595-603},
+    adsurl = {https://ui.adsabs.harvard.edu/abs/1996A&AS..118..595V},
+    adsnote = {Provided by the SAO/NASA Astrophysics Data System}
+}
+"""
+
+_CODE_CITATION_INFO = _PYSME_CITATION_INFO + _SME_CITATION_INFO
+
+
+def _as_continuum_scattering_mode(self, value):
+    if (
+        isinstance(value, (bool, np.bool_))
+        or not isinstance(value, (int, np.integer))
+        or int(value) not in (0, 1, 2)
+    ):
+        raise ValueError(
+            "continuum_scattering_mode must be an integer with value 0, 1, or 2"
+        )
+    return int(value)
+
+
+def _as_tb09_window(self, value):
+    try:
+        dlo, dhi = (float(v) for v in value)
+    except (TypeError, ValueError):
+        raise ValueError("h_tb09_window must be a pair (dlo, dhi) in dex")
+    if not (dlo > dhi >= 0):
+        raise ValueError("h_tb09_window needs dlo > dhi >= 0")
+    return (dlo, dhi)
+
+
+def _as_optional_path(self, value):
+    return None if value is None or str(value) == "" else str(value)
 
 
 class MASK_VALUES(IntFlag):
@@ -90,7 +189,7 @@ class Parameters(Collection):
     @_abund.setter
     def _abund(self, value):
         if isinstance(value, Abund):
-            self.__abund = value
+            new_abund = value
         else:
             logger.warning(
                 "Abundance set using just a pattern, assuming that "
@@ -98,7 +197,34 @@ class Parameters(Collection):
                 "If that is incorrect, try changing the format first.",
                 self.__abund.type,
             )
-            self.__abund = Abund(monh=self.monh, pattern=value, type=self.__abund.type)
+            new_abund = Abund(
+                monh=self.monh, pattern=value, type=self.__abund.type
+            )
+
+        self.__abund = new_abund
+
+        # Replacing the abundance object is the common way to install an
+        # absolute pattern after a grid atmosphere has already been
+        # interpolated.  Keep that first structure fixed when the replacement
+        # changes [M/H]; otherwise the next synthesis would silently perform a
+        # second grid interpolation at the abundance pattern's coordinate.
+        atmo = getattr(self, "_atmo", None)
+        interpolation_monh = getattr(atmo, "interpolation_monh", None)
+        if (
+            atmo is not None
+            and getattr(atmo, "method", None) == "grid"
+            and interpolation_monh is not None
+            and not np.isclose(
+                float(new_abund.monh), float(interpolation_monh), rtol=0.0, atol=1e-12
+            )
+        ):
+            atmo.method = "embedded"
+            logger.info(
+                "Freezing the atmosphere interpolated at [M/H]=%.6g after "
+                "replacing the abundance pattern at [M/H]=%.6g.",
+                float(interpolation_monh),
+                float(new_abund.monh),
+            )
 
     @property
     def monh(self):
@@ -108,6 +234,21 @@ class Parameters(Collection):
     @monh.setter
     def monh(self, value):
         self.abund.monh = value
+        # The public SME metallicity setter is an explicit request to move the
+        # grid coordinate.  Mark any populated grid atmosphere for a fresh
+        # interpolation; this keeps the long-standing ``sme.monh = value``
+        # workflow distinct from an ambiguous direct ``sme.abund.monh`` edit.
+        atmo = getattr(self, "_atmo", None)
+        interpolation_monh = getattr(atmo, "interpolation_monh", None)
+        if (
+            atmo is not None
+            and getattr(atmo, "method", None) == "grid"
+            and interpolation_monh is not None
+            and not np.isclose(
+                float(value), float(interpolation_monh), rtol=0.0, atol=1e-12
+            )
+        ):
+            atmo.interpolation_monh = None
 
     def citation(self, format="string"):
         return self.abund.citation()
@@ -145,6 +286,9 @@ class Version(Collection):
 
 @CollectionFactory
 class Fitresults(Collection):
+    # for objects pickled before the field existed
+    _abundances = None
+
     # fmt: off
     _fields = Collection._fields + [
         ("iterations", None, astype(int, allow_None=True), this, "int: maximum number of iterations in the solver"),
@@ -156,7 +300,9 @@ class Fitresults(Collection):
         ("gradient", None, array(None, float), this, "array of size (nfree,): final gradients of the free parameters on the cost function"),
         ("derivative", None, array(None, float), this, "array of size (npoints, nfree): final Jacobian of each point and each parameter"),
         ("residuals", None, array(None, float), this, "array of size (npoints,): final residuals of the fit"),
-        ("fit_uncertainties", None, this, this, "array: uncertainties based solely on the least_squares fit")
+        ("fit_uncertainties", None, this, this, "array: uncertainties based solely on the least_squares fit"),
+        ("abundances", None, this, this,
+            "dict: A(X), the abundance used in synthesis (H=12, including [M/H]), of each fitted or derived abundance. values holds the abundance pattern, without [M/H]")
     ]
     # fmt: on
 
@@ -247,17 +393,43 @@ class SME_Structure(Parameters):
         ("cscale_gtol", 1e-8, asfloat, this, "float: tolerance for the continuum least squares fit"),
         ("normalize_by_continuum", True, asbool, this,
             "bool: Whether to normalize the synthetic spectrum by the synthetic continuum spectrum or not"),
-        ("continuum_scattering_source", False, asbool, this,
-            "bool: Whether to include coherent continuum scattering "
-            "in the continuum source function"),
+        ("continuum_scattering_mode", 0, _as_continuum_scattering_mode, this,
+            "int: Continuum source mode: 0 uses the Planck source, 1 uses the "
+            "deprecated continuum-only scattering source, and 2 uses the "
+            "line-inclusive scattering source"),
         ("specific_intensities_only", False, asbool, this,
             "bool: Whether to keep the specific intensities or integrate them together"),
         ("gam6", 1, asfloat, this, "float: van der Waals scaling factor"),
         ("h2broad", True, asbool, this, "bool: Whether to use H2 broadening or not"),
+        ("h_line_profile", "convolved", lowercase(oneof("convolved", "legacy")), this,
+            "str: hydrogen line profiles; 'convolved' (default) convolves the "
+            "broadening mechanisms (SMElib >= 6.13.22), 'legacy' adds them as "
+            "in earlier versions"),
+        ("h_occupation", False, asbool, this,
+            "bool: occupation probabilities of H I levels (Hummer & Mihalas "
+            "1988): hydrogen lines weakened by w(n_up), cut at the series limit, "
+            "and the dissolved-level (pseudo-continuum) absorption added; off by "
+            "default"),
+        ("h_occupation_neutral_scale", 0.0, asfloat, this,
+            "float: scale of the neutral-perturber (Hummer & Mihalas hard-sphere) "
+            "term of the occupation probabilities; 0 (default) = off, 1 = Hummer "
+            "& Mihalas"),
+        ("h_tb09", False, asbool, this,
+            "bool: Balmer lines H10-H22: blend the Stehle & Hutcheon profiles with "
+            "those of Tremblay & Bergeron (2009) near and beyond Stehle's last "
+            "tabulated density (SMElib >= 6.13.23; needs SYNSPEC's tremblay.dat, "
+            "h_tb09_file); meant to be used with h_occupation; off by default"),
+        ("h_tb09_window", (2.0, 1.5), _as_tb09_window, this,
+            "tuple(float, float): (dlo, dhi) in dex below each line's last tabulated "
+            "Stehle density where the TB09 weight rises from 0 to 1; default "
+            "(2.0, 1.5), the values that fitted metal-poor dwarfs best"),
+        ("h_tb09_file", None, _as_optional_path, this,
+            "str or None: TB09 table, SYNSPEC's data/tremblay.dat (used unchanged); "
+            "None = tremblay.dat in the SMElib data directory (not distributed; "
+            "TLUSTY 208/SYNSPEC 54 package, see the documentation)"),
         ("h_stark_convolution", "legacy", lowercase(oneof(None, "legacy", "convolution")), this,
-            "str or None: Brackett Stark profile construction; 'legacy' keeps "
-            "the additive profile and 'convolution' enables the shared-support "
-            "convolution for Brackett lines with upper level m >= 10"),
+            "str or None: deprecated, no effect: SMElib >= 6.13.22 convolves the "
+            "Stark profiles of all lines computed with HLINOP (see h_line_profile)"),
         ("accwi", 3e-3, asfloat, this,
             "float: adaptive wavelength-grid refinement threshold; ignored when "
             "a fixed wavelength grid is supplied and not a global error bound."),
@@ -284,6 +456,15 @@ class SME_Structure(Parameters):
             with mu = cos(theta), where theta is the angle of the observation,
             i.e. mu = 1 at the center of the disk and 0 at the edge
             """),
+        ("mu_dynamic", False, asbool, this,
+            "bool: Whether to recompute sme.mu from the atmosphere's depth grid every time the atmosphere is (re)computed. "
+            "Requires spherical (SPH) atmosphere geometry; raises at synthesis time otherwise. "
+            "Note: setting sme.nmu afterwards silently regenerates sme.mu via the old static formula, since nmu is unaware of mu_dynamic."),
+        ("nmu_dyn", [15, 15], this, this,
+            "array of size (2,): [n_non_grazing, n_grazing] ray counts used when mu_dynamic is True; ignored otherwise. "
+            "Validated only when actually used (must be two positive integers "
+            "summing to at most 77, SMElib's MUSIZE, with n_grazing at most "
+            "ndep - 2), not at assignment time."),
         ("wran", None, this, this,
             "array of size (nseg, 2): beginning and end wavelength points of each segment"),
         ("wint", None, vector, this,
@@ -320,6 +501,10 @@ class SME_Structure(Parameters):
 
     def __init__(self, **kwargs):
         wind = kwargs.get("wind", None)
+        has_scattering_mode = "continuum_scattering_mode" in kwargs
+        legacy_scattering_source = kwargs.pop(
+            "continuum_scattering_source", None
+        )
         self.__dict__["_wave_invalidation_enabled"] = False
 
         atmo = kwargs.pop("atmo", {})
@@ -329,6 +514,8 @@ class SME_Structure(Parameters):
         self.wave = None
         self.wran = None
         super().__init__(**kwargs)
+        if legacy_scattering_source is not None and not has_scattering_mode:
+            self.continuum_scattering_source = legacy_scattering_source
 
         if wind is not None and self.wave is not None:
             wind = wind + 1
@@ -424,37 +611,7 @@ class SME_Structure(Parameters):
         self.atmo = Atmosphere(**atmo, abund=atmo_abund, monh=atmo_monh)
         self.nlte = NLTE(**nlte)
 
-        self.citation_info = r"""
-            @ARTICLE{2017A&A...597A..16P,
-                author = {{Piskunov}, Nikolai and {Valenti}, Jeff A.},
-                title = "{Spectroscopy Made Easy: Evolution}",
-                journal = {\aap},
-                keywords = {stars: abundances, radiative transfer, stars: fundamental parameters, stars: atmospheres, techniques: spectroscopic, Astrophysics - Instrumentation and Methods for Astrophysics, Astrophysics - Solar and Stellar Astrophysics},
-                year = "2017",
-                month = "Jan",
-                volume = {597},
-                eid = {A16},
-                pages = {A16},
-                doi = {10.1051/0004-6361/201629124},
-                archivePrefix = {arXiv},
-                eprint = {1606.06073},
-                primaryClass = {astro-ph.IM},
-                adsurl = {https://ui.adsabs.harvard.edu/abs/2017A&A...597A..16P},
-                adsnote = {Provided by the SAO/NASA Astrophysics Data System}
-            }
-            @ARTICLE{1996A&AS..118..595V,
-                author = {{Valenti}, J.~A. and {Piskunov}, N.},
-                title = "{Spectroscopy made easy: A new tool for fitting observations with synthetic spectra.}",
-                journal = {\aaps},
-                keywords = {RADIATIVE TRANSFER, METHODS: NUMERICAL, TECHNIQUES: SPECTROSCOPIC, STARS: FUNDAMENTAL PARAMETERS, SUN: FUNDAMENTAL PARAMETERS, ATOMIC DATA},
-                year = "1996",
-                month = "Sep",
-                volume = {118},
-                pages = {595-603},
-                adsurl = {https://ui.adsabs.harvard.edu/abs/1996A&AS..118..595V},
-                adsnote = {Provided by the SAO/NASA Astrophysics Data System}
-            }
-            """
+        self.citation_info = _CODE_CITATION_INFO
 
         # Apply final conversions from IDL to Python version
         if "wave" in self:
@@ -468,7 +625,8 @@ class SME_Structure(Parameters):
         if key.startswith("abund "):
             element = key[5:].strip()
             element = element.capitalize()
-            return self.abund[element]
+            _warn_old_form('Reading sme["abund X"]', _USE_FOR_READING)
+            return self.abund.get_element(element)
         if key.startswith("linelist "):
             _, idx, field = key[8:].split(" ", 2)
             idx = int(idx)
@@ -482,6 +640,12 @@ class SME_Structure(Parameters):
         if key.startswith("abund "):
             element = key[5:].strip()
             element = element.capitalize()
+            _warn_old_form(
+                'Setting sme["abund X"]',
+                'It sets the pattern, without [M/H], while reading it returns the abundance '
+                'with [M/H]. Use sme.abund.A["X"] to set the abundance used in synthesis, '
+                'or sme.abund.pattern["X"] to keep the old effect.',
+            )
             self.abund.set_pattern_abundance(element, value)
         elif key.startswith("linelist "):
             _, idx, field = key[8:].split(" ", 2)
@@ -602,6 +766,23 @@ class SME_Structure(Parameters):
                 "Wavelength grid changed; cleared wave-dependent fields "
                 "(spec/uncs/mask/synth/cont/telluric/sint/cint and rv/continuum fit state)."
             )
+
+    @property
+    def continuum_scattering_source(self):
+        """Deprecated boolean alias for :attr:`continuum_scattering_mode`."""
+        return self.continuum_scattering_mode != 0
+
+    @continuum_scattering_source.setter
+    def continuum_scattering_source(self, value):
+        enabled = bool(value)
+        if enabled:
+            warnings.warn(
+                "continuum_scattering_source is deprecated; use "
+                "continuum_scattering_mode = 2 instead",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        self.continuum_scattering_mode = 1 if enabled else 0
 
     @property
     def _wran(self):
@@ -998,7 +1179,18 @@ class SME_Structure(Parameters):
         citation += [self.nlte.citation_info]
         citation = "\n".join(citation)
 
-        return self.create_citation(citation, output=output)
+        # Keep the order given above; the default style would sort by author.
+        return self.create_citation(citation, output=output, sorting_style="none")
+
+    def _update_stored_citation_info(self):
+        """Replace the old default citation text restored from a saved file.
+
+        Saved structures store ``citation_info``. Files written before the
+        PySME papers were added hold the two SME papers only. Text that
+        differs from that default (other than in whitespace) is kept.
+        """
+        if self.citation_info.split() == _SME_CITATION_INFO.split():
+            self.citation_info = _CODE_CITATION_INFO
 
     def save(self, filename, format="flex", _async=False):
         """Save the whole SME structure to disk.
@@ -1018,7 +1210,7 @@ class SME_Structure(Parameters):
         persistence.save(filename, self, format=format, _async=_async)
 
     @staticmethod
-    def load(filename):
+    def load(filename, allow_pickle=False):
         """
         Load SME data from disk
 
@@ -1031,6 +1223,10 @@ class SME_Structure(Parameters):
         ----------
         filename : str, optional
             name of the file to load (default: 'sme.npy')
+        allow_pickle : bool, optional
+            Say that you trust the file. Needed for ".npy" and ".npz" files, and
+            for old ".sme" files that keep their line list in the Feather format:
+            loading these can run code hidden in them. Default False.
 
         Returns
         -------
@@ -1045,15 +1241,26 @@ class SME_Structure(Parameters):
         logger.info("Loading SME file %s", filename)
         ext = os.path.splitext(filename)[1]
         if ext == ".sme":
-            s = SME_Structure()
-            return persistence.load(filename, s)
+            s = persistence.load(filename, SME_Structure(), trusted=allow_pickle)
+            s._update_stored_citation_info()
+            return s
+        elif ext in (".npy", ".npz") and not allow_pickle:
+            raise persistence.UnsafeFileError(
+                f"{ext} files are NumPy pickle files: loading one can run any code it "
+                "contains. If you made this file yourself, or trust where it comes "
+                "from, load it with SME_Structure.load(filename, allow_pickle=True)."
+            )
         elif ext == ".npy":
             # Numpy Save file
             s = np.load(filename, allow_pickle=True)
-            return np.atleast_1d(s)[0]
+            s = np.atleast_1d(s)[0]
+            s._update_stored_citation_info()
+            return s
         elif ext == ".npz":
             s = np.load(filename, allow_pickle=True)
-            return s["sme"][()]
+            s = s["sme"][()]
+            s._update_stored_citation_info()
+            return s
         elif ext in [".sav", ".out", ".inp"]:
             # IDL save file (from SME)
             s = readsav(filename)["sme"]

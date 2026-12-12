@@ -2,6 +2,7 @@
 # TODO implement synthesis tests
 from copy import deepcopy
 import os
+import warnings
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,6 +12,7 @@ from pysme.abund import Abund
 from pysme.atmosphere.krzfile import KrzFile
 from pysme.iliffe_vector import Iliffe_vector
 from pysme.linelist.linelist import LineList
+from pysme.nlte import NLTE
 from pysme.sme import SME_Structure as SME_Struct
 from pysme.synthesize import (
     Synthesizer,
@@ -18,7 +20,8 @@ from pysme.synthesize import (
     _compute_linelist_hash,
     _compute_almax_lineinfo_for_sme,
     _load_lineinfo_cache_file,
-    _temporary_brackett_convolution_env,
+    _hydrogen_line_settings,
+    _hydrogen_line_state,
     synthesize_spectrum,
 )
 from .conftest import skipif_smelib
@@ -165,6 +168,16 @@ class _DummyDLL:
         self.events.append("InputLinePrecomputedInfo")
         return None
 
+    def SetHydrogenProfileMode(self, profile="convolved"):
+        self.h_settings = dict(getattr(self, "h_settings", {}), profile=profile)
+
+    def SetHydrogenOccupation(self, enabled=False, neutral_scale=0.0):
+        self.h_settings = dict(getattr(self, "h_settings", {}),
+                               occupation=(bool(enabled), float(neutral_scale)))
+
+    def SetWavelengthMedium(self, medium):
+        self.h_settings = dict(getattr(self, "h_settings", {}), medium=medium)
+
     def SetContinuumScatteringSourceMode(self, mode):
         self.continuum_scattering_source_modes.append(int(mode))
         return None
@@ -192,7 +205,7 @@ class _DummyDLL:
         self.events.append("Transf")
         self.last_wave = wave
         self.last_nwmax = nwmax
-        self.brackett_mode = os.environ.get("PYSME_H_STARK_CONVOLUTION")
+        self.transf_h_settings = dict(getattr(self, "h_settings", {}))
         if wave is None:
             if self.transf_wave is None:
                 wint = np.linspace(5000.0, 5001.0, 5)
@@ -205,7 +218,7 @@ class _DummyDLL:
         return len(wint), wint, sint, cint
 
     def CentralDepth(self, mu, accrt):
-        self.central_depth_mode = os.environ.get("PYSME_H_STARK_CONVOLUTION")
+        self.central_depth_h_settings = dict(getattr(self, "h_settings", {}))
         return np.zeros(0, dtype=float)
 
     def GetLineRange(self):
@@ -213,7 +226,7 @@ class _DummyDLL:
 
     def ALMAXRange(self, accrt):
         self.events.append("ALMAXRange")
-        self.almax_mode = os.environ.get("PYSME_H_STARK_CONVOLUTION")
+        self.almax_h_settings = dict(getattr(self, "h_settings", {}))
         return np.zeros(self._nlines), np.zeros((self._nlines, 2))
 
     def GetNLTEflags(self):
@@ -223,6 +236,9 @@ class _DummyDLL:
         if flags.shape != (self._nlines,):
             raise ValueError("test NLTE flags do not match retained lines")
         return flags
+
+    def ResetDepartureCoefficients(self):
+        self.nlte_flags = None
 
 
 def _minimal_sme():
@@ -374,7 +390,7 @@ def test_dynamic_synthesis_maps_selected_and_discarded_lines(monkeypatch):
     sme.line_select_method = "cdr"
     sme.ipres = 1e9
     sme.linelist.cdr_paras = np.array([sme.teff, sme.logg, sme.monh, sme.vmic])
-    sme.linelist.cdr_paras_h_stark_convolution = "legacy"
+    sme.linelist.cdr_paras_h_line_state = _hydrogen_line_state(sme)
     sme.linelist.cdr_paras_thres["strong_depth"] = sme.strong_depth_thres
     sme.linelist.cdr_paras_thres["strong_bin_width"] = sme.strong_bin_width
     captured = {}
@@ -540,94 +556,97 @@ def test_contribution_function_uses_mu_area_integration_without_depth_resampling
     assert result.shape == (contribution.shape[1],)
 
 
-def test_brackett_mode_is_explicit_and_environment_is_restored(monkeypatch):
+def test_hydrogen_settings_are_set_for_native_calls(monkeypatch):
+    """The hydrogen-line settings are set in SMElib before the native synthesis
+    and line-info calls; the environment is not used."""
     dll = _DummyDLL()
     synth = Synthesizer(dll=dll)
     sme = _minimal_sme()
-    sme.h_stark_convolution = "legacy"
+    sme.h_line_profile = "legacy"
+    sme.h_occupation = True
+    sme.h_occupation_neutral_scale = 0.5
     monkeypatch.setenv("PYSME_H_STARK_CONVOLUTION", "convolution")
 
     synth.synthesize_segment(sme, 0)
 
-    assert dll.brackett_mode == "legacy"
-    assert dll.central_depth_mode == "legacy"
+    expected = {"profile": "legacy", "occupation": (True, 0.5), "medium": "air"}
+    assert dll.transf_h_settings == expected
+    assert dll.central_depth_h_settings == expected
     assert os.environ["PYSME_H_STARK_CONVOLUTION"] == "convolution"
 
 
-def test_brackett_environment_is_restored_after_exception(monkeypatch):
+def test_h_stark_convolution_is_deprecated(caplog):
+    """h_stark_convolution='convolution' only warns; it does not change the settings."""
+    dll = _DummyDLL()
     sme = _minimal_sme()
     sme.h_stark_convolution = "convolution"
-    monkeypatch.setenv("PYSME_H_STARK_CONVOLUTION", "legacy")
-
-    with pytest.raises(RuntimeError):
-        with _temporary_brackett_convolution_env(sme):
-            assert os.environ["PYSME_H_STARK_CONVOLUTION"] == "convolution"
-            raise RuntimeError("native synthesis failed")
-
-    assert os.environ["PYSME_H_STARK_CONVOLUTION"] == "legacy"
+    _hydrogen_line_settings.warned = False
+    with caplog.at_level("WARNING"):
+        with _hydrogen_line_settings(sme, dll):
+            pass
+    assert "no effect" in caplog.text
+    assert dll.h_settings == {"profile": "convolved", "occupation": (False, 0.0), "medium": "air"}
 
 
-@pytest.mark.parametrize(
-    "external_value,expected",
-    [("convolution", "convolution"), ("convolutionXYZ", "legacy")],
-)
-def test_brackett_none_uses_only_exact_external_mode(monkeypatch, external_value, expected):
-    sme = _minimal_sme()
-    sme.h_stark_convolution = None
-    monkeypatch.setenv("PYSME_H_STARK_CONVOLUTION", external_value)
-
-    with _temporary_brackett_convolution_env(sme):
-        assert os.environ["PYSME_H_STARK_CONVOLUTION"] == expected
-
-    assert os.environ["PYSME_H_STARK_CONVOLUTION"] == external_value
-
-
-def test_almax_worker_scopes_brackett_mode(monkeypatch):
+def test_almax_worker_sets_hydrogen_settings(monkeypatch):
     dll = _DummyDLL()
     monkeypatch.setattr(Synthesizer, "get_dll", lambda self, dll_id=None: dll)
     monkeypatch.setattr(Synthesizer, "get_atmosphere", lambda self, sme: sme)
     sme = _minimal_sme()
-    sme.h_stark_convolution = "convolution"
+    sme.h_occupation = True
     sme.atmo.method = "embedded"
     sme.linelist._lines = pd.DataFrame(
         {"species": ["H 1"], "wlcent": [5000.0]}
     )
-    monkeypatch.setenv("PYSME_H_STARK_CONVOLUTION", "legacy")
 
     _compute_almax_lineinfo_for_sme(sme)
 
-    assert dll.almax_mode == "convolution"
-    assert os.environ["PYSME_H_STARK_CONVOLUTION"] == "legacy"
+    assert dll.almax_h_settings["occupation"] == (True, 0.0)
 
 
-def test_convolution_lineinfo_cache_is_namespaced_and_mode_checked(tmp_path):
+def test_lineinfo_cache_follows_the_hydrogen_settings(tmp_path):
     sme = _minimal_sme()
     sme.linelist._lines = pd.DataFrame(
         {"species": ["H 1"], "wlcent": [5000.0], "atomic": [1.0]}
     )
-    legacy_hash = _compute_linelist_hash(sme.linelist, "legacy")
-    convolution_hash = _compute_linelist_hash(sme.linelist, "convolution")
-    assert legacy_hash == _compute_linelist_hash(sme.linelist)
-    assert convolution_hash != legacy_hash
+    default_state = _hydrogen_line_state(sme)
+    sme.h_occupation = True
+    occupation_state = _hydrogen_line_state(sme)
+    default_hash = _compute_linelist_hash(sme.linelist, default_state)
+    occupation_hash = _compute_linelist_hash(sme.linelist, occupation_state)
+    assert occupation_hash != default_hash
+    # caches from before the hydrogen-line state was part of the digest are not selected
+    assert default_hash != _compute_linelist_hash(sme.linelist)
 
     cache = tmp_path / "cdr_cache.npz"
     np.savez_compressed(
         cache,
         line_info=np.array([[0.0, 0.1, 4999.9, 5000.1]]),
         method=np.array("cdr"),
-        linelist_hash=np.array(legacy_hash),
+        linelist_hash=np.array(default_hash),
         n_lines_total=np.array(1),
-        h_stark_convolution=np.array("legacy"),
+        h_line_state=np.array(default_state),
     )
-    _load_lineinfo_cache_file(cache, "cdr", legacy_hash, 1, "legacy")
-    with pytest.raises(ValueError, match="h_stark_convolution mismatch"):
-        _load_lineinfo_cache_file(cache, "cdr", legacy_hash, 1, "convolution")
+    _load_lineinfo_cache_file(cache, "cdr", default_hash, 1, default_state)
+    with pytest.raises(ValueError, match="h_line_state mismatch"):
+        _load_lineinfo_cache_file(cache, "cdr", default_hash, 1, occupation_state)
+    old = tmp_path / "old_cache.npz"
+    np.savez_compressed(
+        old,
+        line_info=np.array([[0.0, 0.1, 4999.9, 5000.1]]),
+        method=np.array("cdr"),
+        linelist_hash=np.array(default_hash),
+        n_lines_total=np.array(1),
+    )
+    with pytest.raises(ValueError, match="no h_line_state"):
+        _load_lineinfo_cache_file(old, "cdr", default_hash, 1, default_state)
 
 
 @pytest.mark.parametrize("method,metric", [("cdr", "central_depth"), ("almax", "almax_ratio")])
-def test_switching_brackett_mode_invalidates_lineinfo(monkeypatch, method, metric):
+def test_switching_hydrogen_settings_invalidates_lineinfo(monkeypatch, method, metric):
     sme = _minimal_sme()
-    sme.h_stark_convolution = "convolution"
+    default_state = _hydrogen_line_state(sme)
+    sme.h_occupation = True
     sme.line_select_method = method
     sme.line_select_policy = "strict"
     sme.line_select_recompute = "if_stale"
@@ -643,23 +662,23 @@ def test_switching_brackett_mode_invalidates_lineinfo(monkeypatch, method, metri
     )
     if method == "cdr":
         sme.linelist.cdr_paras = np.array([sme.teff, sme.logg, sme.monh, sme.vmic])
-        sme.linelist.cdr_paras_h_stark_convolution = "legacy"
+        sme.linelist.cdr_paras_h_line_state = default_state
     else:
         sme.linelist.almax_paras = np.array(
             [sme.teff, sme.logg, sme.monh, sme.vmic, sme.accrt, sme.accrt, 0.0, 0.2]
         )
-        sme.linelist.almax_paras_h_stark_convolution = "legacy"
+        sme.linelist.almax_paras_h_line_state = default_state
 
     called = {"count": 0}
 
     def fail_if_not_invalidated(self, sme, **kwargs):
         called["count"] += 1
-        raise RuntimeError("mode switch invalidated line info")
+        raise RuntimeError("settings switch invalidated line info")
 
     monkeypatch.setattr(Synthesizer, f"update_{method}", fail_if_not_invalidated)
     synth = Synthesizer(dll=_DummyDLL())
 
-    with pytest.raises(RuntimeError, match="mode switch"):
+    with pytest.raises(RuntimeError, match="settings switch"):
         synth.synthesize_spectrum(
             sme,
             passLineList=False,
@@ -1048,3 +1067,287 @@ def test_flag_strong_lines_by_bins_valid_mask_matches_sliced_call():
     ref[valid_mask] = ref_sub
 
     assert np.array_equal(got, ref)
+
+
+# Continuum-scattering mode 0/1/2 (continuum_scattering_mode).
+def _continuum_scattering_sme_blue(cwd):
+    """Plane-parallel case in a blue window where scattering matters."""
+    sme = _continuum_scattering_sme(cwd, spherical=False)
+    sme.linelist = LineList()
+    sme.linelist.add("Fe 1", 3700.0, 0.9582, -3.047, 7.19, -6.22, 239.249)
+    sme.linelist.add("Cr 2", 3720.0, 4.1682, -2.117, 8.37, -6.49, 195.248)
+    sme.wran = [[3650.0, 3750.0]]
+    sme.wint = [np.linspace(3650.0, 3750.0, 41)]
+    return sme
+
+
+def _synthesize_intensities_with_mode(synth, sme, mode, use_alias=False):
+    one = deepcopy(sme)
+    if use_alias:
+        one.continuum_scattering_source = bool(mode)
+    else:
+        one.continuum_scattering_mode = int(mode)
+    out = synth.synthesize_spectrum(one, passNLTE=False)
+    return (
+        np.asarray(out.wint[0]),
+        np.asarray(out.sint[0]),
+        np.asarray(out.cint[0]),
+    )
+
+
+def test_synthesize_spectrum_passes_integer_scattering_mode():
+    dll = _DummyDLL(transf_wave=np.linspace(5000.0, 5001.0, 5))
+    synth = Synthesizer(dll=dll)
+    sme = _minimal_sme()
+
+    for mode in (0, 1, 2, 0):
+        sme.continuum_scattering_mode = mode
+        synth.synthesize_spectrum(
+            sme,
+            segments=[0],
+            passAtmosphere=False,
+            passNLTE=False,
+        )
+
+    assert dll.continuum_scattering_source_modes == [0, 1, 2, 0]
+
+
+@skipif_smelib
+def test_continuum_scattering_mode_aliases_are_bitwise_identical():
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    synth = Synthesizer()
+
+    default = _synthesize_intensities_with_mode(synth, sme, 0)
+    alias_off = _synthesize_intensities_with_mode(synth, sme, 0, use_alias=True)
+    mode_one = _synthesize_intensities_with_mode(synth, sme, 1)
+    with pytest.warns(DeprecationWarning, match="continuum_scattering_mode = 2"):
+        alias_on = _synthesize_intensities_with_mode(synth, sme, 1, use_alias=True)
+
+    assert all(np.array_equal(left, right) for left, right in zip(default, alias_off))
+    assert all(np.array_equal(left, right) for left, right in zip(mode_one, alias_on))
+
+
+@skipif_smelib
+def test_continuum_scattering_mode_two_runs_and_changes_blue_spectrum():
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    synth = Synthesizer()
+
+    wave_zero, line_zero, cont_zero = _synthesize_intensities_with_mode(synth, sme, 0)
+    wave_two, line_two, cont_two = _synthesize_intensities_with_mode(synth, sme, 2)
+
+    assert np.array_equal(wave_two, wave_zero)
+    assert np.all(np.isfinite(line_two))
+    assert np.all(np.isfinite(cont_two))
+    assert not np.allclose(line_two / cont_two, line_zero / cont_zero, rtol=1e-8, atol=0)
+
+
+MODE_TWO_IGNORED = "continuum_scattering_mode = 2 has no effect"
+MODE_TWO_NEEDS_SAFE = r"sme\.nlte\.safe_interpolation = True"
+
+
+def _inject_departures(monkeypatch, coefficient_values):
+    def load(self, sme, dll, lfs_nlte, line_index_map=None):
+        dll.ResetDepartureCoefficients()
+        values = coefficient_values(self.safe_interpolation)
+        if values is not None:
+            b = np.broadcast_to(values, (len(sme.atmo.temp), 2)).copy()
+            dll.InputDepartureCoefficients(b, 0)
+        return sme
+
+    monkeypatch.setattr(NLTE, "update_coefficients", load)
+
+
+def _intensities(result):
+    return result.wint[0], result.sint[0], result.cint[0]
+
+
+@skipif_smelib
+@pytest.mark.parametrize("mode", [0, 2])
+@pytest.mark.parametrize("separate_almax", [False, True], ids=["deferred", "separate"])
+def test_model_reinput_without_passing_nlte_retains_departures(
+    monkeypatch, mode, separate_almax,
+):
+    loads = []
+
+    def coefficients(safe):
+        loads.append(safe)
+        return 0.85, 1.15
+
+    _inject_departures(monkeypatch, coefficients)
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = mode
+    sme.nlte.safe_interpolation = True
+    sme.line_select_recompute = "always"
+    synth = Synthesizer()
+    dll = synth.get_dll()
+
+    try:
+        first = tuple(a.copy() for a in _intensities(synth.synthesize_spectrum(sme)))
+        resident = dll.GetDepartureCoefficients(0).copy()
+        if separate_almax:
+            # Standalone preselection leaves its own line list resident, so only
+            # the coefficients are checked: they must not be dropped.
+            synth.update_almax(sme, parallel=False, chunk_size=1)
+            assert np.any(dll.GetNLTEflags())
+            np.testing.assert_array_equal(dll.GetDepartureCoefficients(0), resident)
+            return
+        result = synth.synthesize_spectrum(
+            sme, passLineList=False, passAtmosphere=True, passNLTE=False,
+        )
+        assert loads == [True]
+        np.testing.assert_array_equal(dll.GetNLTEflags(), [True, False])
+        np.testing.assert_array_equal(dll.GetDepartureCoefficients(0), resident)
+        for before, after in zip(first, _intensities(result)):
+            np.testing.assert_array_equal(before, after)
+    finally:
+        dll.ResetDepartureCoefficients()
+
+
+@skipif_smelib
+def test_mode_two_nlte_safe_off_uses_mode_zero_for_every_segment(monkeypatch):
+    _inject_departures(monkeypatch, lambda safe: (0.85, 1.15))
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.wran = [[3650.0, 3710.0], [3710.0, 3750.0]]
+    sme.wint = [np.linspace(*bounds, 41) for bounds in sme.wran]
+    two = deepcopy(sme)
+    two.continuum_scattering_mode = 2
+
+    with pytest.warns(UserWarning, match=MODE_TWO_NEEDS_SAFE) as caught:
+        Synthesizer().synthesize_spectrum(two)
+
+    assert len(caught) == 1
+    assert two.continuum_scattering_mode == 2
+    Synthesizer().synthesize_spectrum(sme)
+    for key in ("wint", "sint", "cint"):
+        for left, right in zip(two[key], sme[key]):
+            np.testing.assert_array_equal(left, right)
+
+
+@skipif_smelib
+def test_mode_two_nlte_unit_departures_equal_lte(monkeypatch):
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    synth = Synthesizer()
+    lte = _intensities(synth.synthesize_spectrum(deepcopy(sme)))
+    _inject_departures(monkeypatch, lambda safe: (1.0, 1.0))
+    nlte = _intensities(synth.synthesize_spectrum(sme))
+
+    assert np.any(synth.get_dll().GetNLTEflags())
+    np.testing.assert_array_equal(nlte[0], lte[0])
+    np.testing.assert_allclose(nlte[1], lte[1], rtol=1e-12, atol=0)
+    np.testing.assert_array_equal(nlte[2], lte[2])
+
+
+@skipif_smelib
+def test_mode_two_safe_toggle_reloads_resident_legacy_departures(monkeypatch):
+    calls = []
+
+    def coefficients(safe):
+        calls.append(safe)
+        return (1.0, 1.0) if safe else (-1.0, 1.0)
+
+    _inject_departures(monkeypatch, coefficients)
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.line_select_method = "internal"
+    sme.continuum_scattering_mode = 2
+    with pytest.warns(UserWarning, match=MODE_TWO_NEEDS_SAFE):
+        Synthesizer().synthesize_spectrum(sme)
+
+    sme.nlte.safe_interpolation = True
+    synth = Synthesizer()
+    result = synth.synthesize_spectrum(
+        sme, passLineList=False, passAtmosphere=False, passNLTE=False
+    )
+
+    assert calls == [False, True]
+    assert np.any(synth.get_dll().GetNLTEflags())
+    assert np.isfinite(result.sint[0]).all()
+
+
+@skipif_smelib
+@pytest.mark.parametrize(
+    ("values", "quantity"),
+    [((-1.0, 1.0), "departure coefficient"), ((1.0, 1e12), "thermal opacity")],
+)
+def test_mode_two_safe_invalid_nlte_raises_and_recovers(monkeypatch, values, quantity):
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    if quantity == "thermal opacity":
+        sme.linelist = LineList()
+        sme.linelist.add("Fe 1", 16000.0, 0.9582, -1.0, 7.19, -6.22, 239.249)
+        sme.wran = [[15990.0, 16010.0]]
+        sme.wint = [np.linspace(15990.0, 16010.0, 41)]
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    synth = Synthesizer()
+    expected = _intensities(synth.synthesize_spectrum(deepcopy(sme)))
+
+    _inject_departures(monkeypatch, lambda safe: values)
+    with pytest.raises(RuntimeError) as caught:
+        synth.synthesize_spectrum(sme)
+    message = str(caught.value)
+    for part in (quantity, "depth", "continuum_scattering_mode = 0"):
+        assert part in message
+    assert sme.sint is None
+
+    _inject_departures(monkeypatch, lambda safe: None)
+    for left, right in zip(_intensities(synth.synthesize_spectrum(sme)), expected):
+        np.testing.assert_array_equal(left, right)
+
+
+@skipif_smelib
+def test_mode_two_invalid_nlte_propagates_from_solve(monkeypatch):
+    from pysme.solve import solve
+
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.specific_intensities_only = False
+    sme.line_select_method = "internal"
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    sme.wave = sme.wint
+    sme.spec = [np.ones(len(sme.wave[0]))]
+    _inject_departures(monkeypatch, lambda safe: (-1.0, 1.0))
+
+    with pytest.raises(RuntimeError, match="departure coefficient"):
+        solve(sme, ["teff"])
+
+
+@skipif_smelib
+def test_mode_two_nlte_without_native_capability_warns(monkeypatch):
+    from pysme.sme_synth import SME_DLL
+
+    monkeypatch.setattr(SME_DLL, "GetContinuumScatteringCapabilities", lambda self: "LTE")
+    _inject_departures(monkeypatch, lambda safe: (1.0, 1.0))
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = 2
+    sme.nlte.safe_interpolation = True
+    with pytest.warns(UserWarning, match=MODE_TWO_IGNORED) as caught:
+        Synthesizer().synthesize_spectrum(sme)
+    assert len(caught) == 1
+
+
+@skipif_smelib
+def test_mode_two_in_lte_does_not_warn():
+    sme = _continuum_scattering_sme_blue(os.path.dirname(__file__))
+    sme.continuum_scattering_mode = 2
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        Synthesizer().synthesize_spectrum(sme)
+
+    assert not [w for w in caught if MODE_TWO_IGNORED in str(w.message)]
+
+
+def test_mode_two_reports_clear_error_for_old_smelib(monkeypatch):
+    import pysme.sme_synth as sme_synth_module
+
+    class OldSMElib:
+        @staticmethod
+        def SetContinuumScatteringSourceMode(mode):
+            raise RuntimeError("continuum scattering mode must be 0 or 1")
+
+    monkeypatch.setattr(sme_synth_module, "_smelib", OldSMElib())
+    dll = sme_synth_module.SME_DLL.__new__(sme_synth_module.SME_DLL)
+
+    with pytest.raises(RuntimeError, match=r"mode 2 requires SMElib >= 6\.13\.21"):
+        dll.SetContinuumScatteringSourceMode(2)
+

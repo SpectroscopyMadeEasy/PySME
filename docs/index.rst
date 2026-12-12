@@ -3,14 +3,12 @@ PySME documentation
 
 Version: |release|
 
-.. admonition:: PySME v1.2: substantially faster spectral synthesis
+.. admonition:: New in PySME 1.3
 
-   PySME v1.2 delivers a broad performance overhaul of spectral synthesis,
-   with synthesis speed-ups of roughly 20–40× for representative workflows.
-   Existing synthesis scripts generally require no changes, and the release
-   also includes several numerical-correctness improvements. See
-   :doc:`getting_started/whats_new_v120` for an overview of what the release
-   means for users.
+   New hydrogen line profiles, used by default. Three more options are
+   available when you switch them on: safer NLTE interpolation, dynamical
+   mu-spacing, and spherical RT on optical depth. See
+   :doc:`features/index` for more details.
 
 .. admonition:: NLTE correctness notice: v0.4.151–v1.1.0
    :class: warning
@@ -56,16 +54,18 @@ PySME is its modern Python front-end: a wrapper around the original C++/Fortran 
 .. toctree::
    :maxdepth: 1
 
+   features/index
    getting_started/index
    fundamentals/index
    advance/index
    concepts/index
+   reference/index
    dev/index
 
 Citation
 ~~~~~~~~
 
-- `Jian et al. (2026) <https://ui.adsabs.harvard.edu/abs/2026arXiv260504007J/abstract>`_
+- `Jian et al. (2026) <https://ui.adsabs.harvard.edu/abs/2026A&A...711A.168J/abstract>`_
   (`v0.4.168` onward)
 - `Wehrhahn et al. (2023) <https://ui.adsabs.harvard.edu/abs/2023A&A...671A.171W>`_
 
