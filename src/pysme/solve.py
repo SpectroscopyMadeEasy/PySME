@@ -79,23 +79,65 @@ def _is_wavelength_parameter(name):
 
 def _get_abund_element(name):
     parts = str(name).strip().split()
-    if len(parts) < 2 or parts[0].casefold() != "abund":
+    if len(parts) != 2 or parts[0].casefold() != "abund":
         raise ValueError(f"Could not parse abundance parameter name {name!r}")
     return parts[1].capitalize()
 
 
-def _get_solve_parameter_value(sme, name):
-    """Return parameter value in the solver's internal scale.
+# Abundances in the solver
+#
+# The value of the free parameter "abund X" is sme.abund.pattern[X], i.e. A(X)
+# without [M/H] (for H and He the two are the same). Starting values, bounds and
+# fitresults.values are on this scale. A derived abundance is given as A(X), the
+# abundance used in synthesis. The functions below are the only places in the
+# solver that read or write abundances, or convert between these scales.
 
-    Free abundances are handled in abundance-pattern scale for now, because the
-    existing ``SME_Structure.__setitem__`` abundance path writes into the
-    underlying pattern rather than the effective abundance after ``[M/H]``.
-    """
+
+def _get_solve_parameter_value(sme, name):
+    """Value of the free parameter, on the solver's scale."""
     if _is_abund_parameter(name):
-        element = _get_abund_element(name)
-        pattern = sme.abund.get_pattern(type="H=12", raw=True)
-        return pattern[sme.abund.elem_dict[element]]
+        return sme.abund.pattern[_get_abund_element(name)]
     return sme[name]
+
+
+def _set_solve_parameter_value(sme, name, value):
+    """Set the free parameter from a value on the solver's scale."""
+    if _is_abund_parameter(name):
+        sme.abund.pattern[_get_abund_element(name)] = value
+    else:
+        sme[name] = value
+
+
+def _get_derived_parameter_value(sme, name):
+    """Value of a derived parameter, as its callback returns it."""
+    if _is_abund_parameter(name):
+        return sme.abund.A[_get_abund_element(name)]
+    return sme[name]
+
+
+def _set_derived_parameter_value(sme, name, value):
+    """Set a derived parameter from the value its callback returned."""
+    if _is_abund_parameter(name):
+        # A(X); H and He are not shifted by [M/H]
+        sme.abund.A[_get_abund_element(name)] = value
+    else:
+        sme[name] = value
+
+
+def _abundance_value_from_xfe(sme, name, xfe):
+    """Value of the free parameter "abund X" at which [X/Fe] = xfe."""
+    element = _get_abund_element(name)
+    solar = Abund.solar().pattern
+    value = solar[element] + xfe
+    if element not in ("H", "Fe"):
+        value += sme.abund.pattern["Fe"] - solar["Fe"]
+    return value
+
+
+def _abundances_used(sme, names):
+    """A(X) of the abundances among the parameters in names, as {element: A}."""
+    elements = [_get_abund_element(name) for name in names if _is_abund_parameter(name)]
+    return {element: float(sme.abund.A[element]) for element in elements}
 
 
 def _abundance_log_message(sme, name):
@@ -105,11 +147,6 @@ def _abundance_log_message(sme, name):
     if sme.abund.elem_dict[element] >= 2:
         message += f", [{element}/M] = {sme.abund.get_xm(element):+.4f}"
     return message
-
-
-def _set_solve_parameter_value(sme, name, value):
-    """Write parameter value using the solver's internal scale."""
-    sme[name] = value
 
 
 class VariableNumber(np.lib.mixins.NDArrayOperatorsMixin):
@@ -174,8 +211,9 @@ class SME_Solver:
         self._latest_jacobian = None
         # Parameter vector that sme.synth, sme.cont, sme.vrad and sme.cscale belong to
         self._synth_param = None
-        # The derived parameters that went into that synthesis
+        # The derived parameters and the model atmosphere of that synthesis
         self._synth_derived = {}
+        self._synth_atmo = None
         self.restore = restore
         self.f_scale = 0.2
         # For displaying the progressbars
@@ -279,22 +317,7 @@ class SME_Solver:
         reuse_wavelength_grid = isJacobian
         radial_velocity_mode = "robust" if not isJacobian else "fast"
 
-        # change parameters
-        for name, value in zip(self.parameter_names, param):
-            if self.derived_param is not None:
-                if name in self.derived_param.keys():
-                    raise ValueError(f"fitting parameter {name} cannot be also in derived parameter.")
-            _set_solve_parameter_value(sme, name, value)
-        # change derived parameters
-        if self.derived_param is not None:
-            for name in self.derived_param.keys():
-                if _is_abund_parameter(name):
-                    abund_name = _get_abund_element(name)
-                    # The callback returns A(X), the abundance used in synthesis.
-                    # set_A leaves H and He unshifted by [M/H].
-                    sme.abund.set_A(abund_name, self.derived_param[name](sme))
-                else:
-                    sme[name] = self.derived_param[name](sme)
+        self._apply_parameters(sme, param)
 
         synth_values = [
             f"{name}={_format_log_value(value)}"
@@ -302,11 +325,7 @@ class SME_Solver:
         ]
         if self.derived_param is not None:
             for name in self.derived_param.keys():
-                if _is_abund_parameter(name):
-                    abund_name = _get_abund_element(name)
-                    derived_value = sme.abund.get_A(abund_name)
-                else:
-                    derived_value = sme[name]
+                derived_value = _get_derived_parameter_value(sme, name)
                 synth_values.append(f"{name}(derived)={_format_log_value(derived_value)}")
         logger.info(
             "Synthesizing %s with values %s",
@@ -354,6 +373,11 @@ class SME_Solver:
             if update:
                 self._synth_param = np.array(param, dtype=float)
                 self._synth_derived = self._get_derived_values(sme)
+                # a copy: setting [M/H] later changes the atmosphere in place.
+                # The source of a "routine" atmosphere is the user's code,
+                # which is kept as it is.
+                source = sme.atmo.source
+                self._synth_atmo = deepcopy(sme.atmo, {id(source): source})
 
         segments = Synthesizer.check_segments(sme, segments)
 
@@ -393,24 +417,27 @@ class SME_Solver:
 
         return resid
 
+    def _apply_parameters(self, sme, param):
+        """Set the free parameters to param, and the derived parameters from them."""
+        derived = self.derived_param or {}
+        for name, value in zip(self.parameter_names, param):
+            if name in derived:
+                raise ValueError(f"fitting parameter {name} cannot be also in derived parameter.")
+            _set_solve_parameter_value(sme, name, value)
+        for name, function in derived.items():
+            _set_derived_parameter_value(sme, name, function(sme))
+
     def _get_derived_values(self, sme):
-        """The current values of the derived parameters."""
-        values = {}
-        for name in self.derived_param or {}:
-            if _is_abund_parameter(name):
-                element = _get_abund_element(name)
-                values[name] = sme.abund.get_pattern_abundance(element)
-            else:
-                values[name] = deepcopy(sme[name])
-        return values
+        """The current values of the derived parameters, on the solver's scale."""
+        return {
+            name: deepcopy(_get_solve_parameter_value(sme, name))
+            for name in self.derived_param or {}
+        }
 
     def _set_derived_values(self, sme, values):
         """Put back values from _get_derived_values."""
         for name, value in values.items():
-            if _is_abund_parameter(name):
-                sme.abund.set_pattern_abundance(_get_abund_element(name), value)
-            else:
-                sme[name] = value
+            _set_solve_parameter_value(sme, name, value)
 
     def _jacobian(
         self,
@@ -559,7 +586,6 @@ class SME_Solver:
         # bounds.update({"abund %s" % el: [-10, 11] for el in abund_elem})
 
         result = np.array([[-np.inf, np.inf]] * self.nparam)
-        solar = Abund.solar()
         for i, name in enumerate(self.parameter_names):
             if name[:5].lower() == "abund":
                 element = name[5:].strip().capitalize()
@@ -567,13 +593,9 @@ class SME_Solver:
                     fname = sme.nlte.grids[element]
                     fname = self.lfs_nlte.get(fname)
                     grid = DirectAccessFile(fname)
-                    # The grid axis is [X/Fe] and the free parameter is the
-                    # abundance pattern value, which does not include [M/H]
-                    zero = solar[element]  # pattern value at [X/Fe] = 0
-                    if element not in ("H", "Fe"):
-                        zero += _get_solve_parameter_value(sme, "abund Fe") - solar["Fe"]
-                    available = grid["abund"]
-                    xmin, xmax = zero + available.min(), zero + available.max()
+                    available = grid["abund"]  # [X/Fe]
+                    xmin = _abundance_value_from_xfe(sme, name, available.min())
+                    xmax = _abundance_value_from_xfe(sme, name, available.max())
                     if xmin == xmax:
                         xmin -= 1
                         xmax += 1
@@ -731,6 +753,9 @@ class SME_Solver:
         popt = result.x
         sme.fitresults.values = popt
         sme.fitresults.parameters = self.parameter_names
+        sme.fitresults.abundances = _abundances_used(
+            sme, [*self.parameter_names, *(self.derived_param or {})]
+        )
 
         # Determine the covariance
         # hessian == fisher information matrix
@@ -926,7 +951,7 @@ class SME_Solver:
                 with open(fname) as f:
                     data = json.load(f)
                 for fp in param_names:
-                    sme[fp] = data[fp]
+                    _set_solve_parameter_value(sme, fp, data[fp])
                 logger.warning(f"Restoring existing backup data from {fname}")
             except:
                 pass
@@ -1110,10 +1135,12 @@ class SME_Solver:
                     res.fun = residuals
             else:
                 # The last call may have been a step of the Jacobian, which
-                # leaves its derived parameters behind. Put back those of the
-                # returned spectrum; calling the functions again could give
-                # other values, if they read the model atmosphere for example.
+                # leaves its derived parameters and its atmosphere behind. Put
+                # back those of the returned spectrum; calling the functions
+                # again could give other values, if they read the model
+                # atmosphere for example.
                 self._set_derived_values(sme, self._synth_derived)
+                sme.atmo = self._synth_atmo
             sme = self.update_fitresults(sme, res, segments)
             logger.debug("Reduced chi square: %.3f", sme.fitresults.chisq)
             try:

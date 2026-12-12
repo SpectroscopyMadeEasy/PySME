@@ -849,6 +849,8 @@ class Synthesizer:
         atmo = sme.atmo
 
         if atmo.method == "grid":
+            # None: choose the geometry, also if an earlier interpolation did
+            geom = None if atmo.geom_auto else atmo.geom
             # ``interp_atmo_grid`` returns a populated Atmosphere while
             # retaining ``method='grid'`` for backwards compatibility.  If a
             # caller then replaces ``sme.abund`` with an absolute pattern,
@@ -876,13 +878,13 @@ class Synthesizer:
                 self.atmosphere_interpolator = AtmosphereInterpolator(
                     depth=atmo.depth,
                     interp=atmo.interp,
-                    geom=atmo.geom,
+                    geom=geom,
                     lfs_atmo=self.lfs_atmo,
                 )
             else:
                 self.atmosphere_interpolator.depth = atmo.depth
                 self.atmosphere_interpolator.interp = atmo.interp
-                self.atmosphere_interpolator.geom = atmo.geom
+                self.atmosphere_interpolator.geom = geom
 
             atmo = self.atmosphere_interpolator.interp_atmo_grid(
                 atmo.source, sme.teff, sme.logg, sme.monh
