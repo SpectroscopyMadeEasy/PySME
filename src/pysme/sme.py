@@ -12,7 +12,7 @@ from scipy.constants import speed_of_light
 from scipy.io import readsav
 
 from . import __file_ending__, __version__, echelle, persistence
-from .abund import Abund
+from .abund import _USE_FOR_READING, Abund, _warn_old_form
 from .abund import elements as abund_elem
 from .atmosphere.atmosphere import Atmosphere
 from .data_structure import *
@@ -286,6 +286,9 @@ class Version(Collection):
 
 @CollectionFactory
 class Fitresults(Collection):
+    # for objects pickled before the field existed
+    _abundances = None
+
     # fmt: off
     _fields = Collection._fields + [
         ("iterations", None, astype(int, allow_None=True), this, "int: maximum number of iterations in the solver"),
@@ -297,7 +300,9 @@ class Fitresults(Collection):
         ("gradient", None, array(None, float), this, "array of size (nfree,): final gradients of the free parameters on the cost function"),
         ("derivative", None, array(None, float), this, "array of size (npoints, nfree): final Jacobian of each point and each parameter"),
         ("residuals", None, array(None, float), this, "array of size (npoints,): final residuals of the fit"),
-        ("fit_uncertainties", None, this, this, "array: uncertainties based solely on the least_squares fit")
+        ("fit_uncertainties", None, this, this, "array: uncertainties based solely on the least_squares fit"),
+        ("abundances", None, this, this,
+            "dict: A(X), the abundance used in synthesis (H=12, including [M/H]), of each fitted or derived abundance. values holds the abundance pattern, without [M/H]")
     ]
     # fmt: on
 
@@ -620,7 +625,8 @@ class SME_Structure(Parameters):
         if key.startswith("abund "):
             element = key[5:].strip()
             element = element.capitalize()
-            return self.abund[element]
+            _warn_old_form('Reading sme["abund X"]', _USE_FOR_READING)
+            return self.abund.get_element(element)
         if key.startswith("linelist "):
             _, idx, field = key[8:].split(" ", 2)
             idx = int(idx)
@@ -634,6 +640,12 @@ class SME_Structure(Parameters):
         if key.startswith("abund "):
             element = key[5:].strip()
             element = element.capitalize()
+            _warn_old_form(
+                'Setting sme["abund X"]',
+                'It sets the pattern, without [M/H], while reading it returns the abundance '
+                'with [M/H]. Use sme.abund.A["X"] to set the abundance used in synthesis, '
+                'or sme.abund.pattern["X"] to keep the old effect.',
+            )
             self.abund.set_pattern_abundance(element, value)
         elif key.startswith("linelist "):
             _, idx, field = key[8:].split(" ", 2)

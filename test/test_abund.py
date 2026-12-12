@@ -227,14 +227,12 @@ def test_legacy_setter_warns_and_pattern_view_does_not():
     assert abund.pattern["Ti"] == pytest.approx(5.000)
 
 
-def test_sme_structure_abundance_assignment_avoids_warning():
+def test_sme_structure_abundance_assignment_sets_the_pattern():
     sme = SME_Structure()
     sme.abund = Abund(pattern="asplund2021", monh=-1.196)
 
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter("always")
+    with pytest.warns(FutureWarning, match="deprecated since PySME 1.4.0"):
         sme["Abund Ti"] = 5.105
-    assert not record
     assert sme.abund.pattern["Ti"] == pytest.approx(5.105)
 
 

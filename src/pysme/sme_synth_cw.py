@@ -456,7 +456,8 @@ class SME_DLL:
             raise ValueError("Temperature must be positive (unit is Kelvin)")
         if vturb < 0:
             raise ValueError("Turbulence velocity must be positive or zero")
-        geometry = str(atmo["geom"]).upper()
+        # None is plane-parallel, as in InputModel
+        geometry = str(atmo["geom"] or "PP").upper()
         depth_scale = str(atmo["depth"]).upper()
         if geometry not in ("PP", "SPH"):
             raise ValueError("geometry must be PP or SPH")
