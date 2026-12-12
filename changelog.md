@@ -36,6 +36,12 @@ below says otherwise.
   wait for each server is limited to about 3 s, and there is no test without
   network access. `data.preferred_mirror` in the configuration file chooses a server
   instead.
+- PySME 1.4 requires Python 3.11 or later (Python 3.10 reached end of life in
+  October 2026). The tests on Linux and macOS cover Python 3.11 to 3.14, and the
+  release workflow builds the Linux and macOS wheels for these versions. The
+  native Windows wheel stays at Python 3.12.
+- `flex-format` is limited to versions below 0.3. Version 0.2.18, the latest, is
+  the only one tested.
 
 ### Deprecated
 
