@@ -411,7 +411,7 @@ def test_rbf_abundance_pattern_matches_corner_method():
 
 
 def test_rbf_interpolates_spherical_geometry():
-    # The only synthetic SPH test: height is interpolated together with radius
+    # Height is interpolated together with radius
     teffs, loggs, monhs = [4500.0, 4700.0], [2.0, 2.4], [-0.5, 0.0]
     ndep = 4
     grid = _make_synthetic_grid(
@@ -426,6 +426,98 @@ def test_rbf_interpolates_spherical_geometry():
     assert atmo.radius > 0
     # The helper uses radius=1e11 for SPH grids (1 for PP)
     assert np.isclose(atmo.radius, 1e11, rtol=0.5)
+
+
+def _mixed_geometry_grid(drop=()):
+    # Spherical models up to logg 3.0, plane-parallel from 3.5, like MARCS;
+    # drop lists (teff, logg) points to leave out at every monh
+    teffs, loggs, monhs = [4500.0, 4700.0, 4900.0], [2.5, 3.0, 3.5, 4.0], [-0.5, 0.0]
+    grid = _make_synthetic_grid(
+        "mixed_grid", teffs, loggs, monhs, temp_value=4600.0, ndep=4, geom="SPH",
+    )
+    pp = np.asarray(grid["logg"]) >= 3.5
+    grid["radius"][pp] = 1
+    grid["height"][pp] = 0.0
+    keep = np.ones(len(grid), dtype=bool)
+    for teff, logg in drop:
+        keep &= ~((grid["teff"] == teff) & (grid["logg"] == logg))
+    return grid[keep]
+
+
+@pytest.mark.parametrize(
+    "point, geom",
+    [
+        ((4600.0, 2.7, -0.25), "SPH"),  # all cell models spherical
+        ((4500.0, 3.0, 0.0), "SPH"),  # on a spherical grid point
+        ((4600.0, 3.2, -0.25), "PP"),  # cell has both geometries
+        ((4600.0, 3.7, -0.25), "PP"),  # all cell models plane-parallel
+    ],
+)
+def test_rbf_automatic_geometry_follows_cell_models(point, geom):
+    interpolator = AtmosphereInterpolator(interp="RBF", geom=None)
+    atmo = interpolator.interp_atmo_grid(_mixed_geometry_grid(), *point)
+
+    assert atmo.geom == geom
+    assert atmo.geom_auto
+    if geom == "SPH":
+        assert np.all(np.isfinite(atmo.height))
+        assert np.isclose(atmo.radius, 1e11, rtol=0.5)
+    else:
+        assert atmo.radius == 0
+
+
+def test_rbf_automatic_geometry_matches_explicit_geometry():
+    grid = _mixed_geometry_grid()
+    auto = AtmosphereInterpolator(interp="RBF", geom=None)
+    sph = AtmosphereInterpolator(interp="RBF", geom="SPH")
+
+    atmo_auto = auto.interp_atmo_grid(grid, 4600.0, 2.7, -0.25)
+    atmo_sph = sph.interp_atmo_grid(grid, 4600.0, 2.7, -0.25)
+
+    np.testing.assert_array_equal(atmo_auto.temp, atmo_sph.temp)
+    np.testing.assert_array_equal(atmo_auto.height, atmo_sph.height)
+    assert atmo_auto.radius == atmo_sph.radius
+
+
+def test_rbf_automatic_geometry_chooses_again_each_call():
+    grid = _mixed_geometry_grid()
+    interpolator = AtmosphereInterpolator(interp="RBF", geom=None)
+
+    first = interpolator.interp_atmo_grid(grid, 4600.0, 2.7, -0.25)
+    second = interpolator.interp_atmo_grid(grid, 4600.0, 3.7, -0.25)
+    third = interpolator.interp_atmo_grid(grid, 4600.0, 2.7, -0.25)
+
+    assert (first.geom, second.geom, third.geom) == ("SPH", "PP", "SPH")
+    assert interpolator.geom is None
+
+
+def test_rbf_automatic_geometry_does_not_extrapolate_spherical_models(caplog):
+    # Without the logg 3.5 models at Teff 4500 and 4700, the cell around the
+    # query has only spherical models, all at logg 3.0 below the query
+    grid = _mixed_geometry_grid(drop=[(4500.0, 3.5), (4700.0, 3.5)])
+    interpolator = AtmosphereInterpolator(interp="RBF", geom=None)
+
+    with caplog.at_level("INFO", logger="pysme.atmosphere.interpolation"):
+        atmo = interpolator.interp_atmo_grid(grid, 4600.0, 3.2, -0.25)
+
+    assert atmo.geom == "PP"
+    assert not any("outside grid range" in r.getMessage() for r in caplog.records)
+
+
+@skipif_lfs
+@pytest.mark.parametrize(
+    "point, geom",
+    [((4550.0, 2.9, -0.1), "SPH"), ((5550.0, 3.7, -0.1), "PP")],
+    ids=["giant", "boundary"],
+)
+def test_rbf_automatic_geometry_matches_corner_method(lfs_atmo, point, geom):
+    grid = SavFile(lfs_atmo.get("marcs2014.sav"), source="marcs2014.sav", lfs=lfs_atmo)
+
+    rbf = AtmosphereInterpolator(interp="RBF", geom=None, lfs_atmo=lfs_atmo)
+    corner = AtmosphereInterpolator(interp="TAU", geom=None, lfs_atmo=lfs_atmo)
+
+    assert rbf.interp_atmo_grid(grid, *point).geom == geom
+    assert corner.interp_atmo_grid(grid, *point).geom == geom
 
 
 def test_rbf_out_of_domain_raises_with_error_policy():

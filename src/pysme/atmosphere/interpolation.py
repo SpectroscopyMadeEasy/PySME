@@ -73,6 +73,7 @@ class RbfGrid:
         self.scaled_axis_values = None  # sorted unique values of scaled_coords
         self.selection_points = None  # grid-index coordinates, for choosing neighbors
         self.grid_index_set = None  # grid points as tuples of axis_values indices
+        self.grid_point_at = None  # axis_values indices -> grid point
         self.grid_rows = None  # sav_grid row of each grid point
         self.gridpoints = None
         # Set by initialize_tags()
@@ -209,6 +210,27 @@ class RbfGrid:
         corners = list(itertools.product(*cell))
         missing = [corner for corner in corners if corner not in self.grid_index_set]
         return cell, missing, len(corners)
+
+    def cell_models(self, point):
+        """
+        sav_grid rows of the models at the corners of the grid cell around a
+        point (in _AXES order), see missing_cell_corners. Missing corners are
+        left out.
+        """
+        cell, _, _ = self.missing_cell_corners(point)
+        points = [
+            self.grid_point_at[corner]
+            for corner in itertools.product(*cell)
+            if corner in self.grid_point_at
+        ]
+        return self.grid_rows[points]
+
+    def contains(self, point):
+        """Whether a point (in _AXES order) is inside the grid range on every axis."""
+        return all(
+            values[0] <= value <= values[-1]
+            for value, values in zip(self.to_scaled(point), self.scaled_axis_values)
+        )
 
     def report_incomplete_cell(self, point):
         """
@@ -396,7 +418,10 @@ class RbfGrid:
                 for j, values in enumerate(self.scaled_axis_values)
             ]
         )
-        self.grid_index_set = set(map(tuple, grid_indices.tolist()))
+        self.grid_point_at = {
+            index: i for i, index in enumerate(map(tuple, grid_indices.tolist()))
+        }
+        self.grid_index_set = set(self.grid_point_at)
 
     def initialize_tags(self, sav_grid, geometry):
         """
@@ -490,7 +515,8 @@ class AtmosphereInterpolator:
 
         self.source = None
         self.atmo_grid = None
-        # RbfGrids by model subset, built from rbf_source_grid
+        # RbfGrids by model subset ("SPH", "PP" or "ALL"), built from
+        # rbf_source_grid on first use
         self.rbf_source_grid = None
         self.rbf_grids = {}
         self.verbose = verbose
@@ -555,22 +581,15 @@ class AtmosphereInterpolator:
         interp = self.determine_interpolation_scale(self.interp, atmo_grid)
 
         if interp == "RBF":
-            # Cached until the grid object changes; a source name can be
-            # shared by different grids
-            if self.rbf_source_grid is not self.atmo_grid:
-                self.rbf_source_grid = self.atmo_grid
-                self.rbf_grids = {}
-            if self.geom not in self.rbf_grids:
-                self.rbf_grids[self.geom] = RbfGrid(atmo_grid, self.geom)
-            atmo = self.interpolate_RBF(
-                teff, logg, monh, self.rbf_grids[self.geom], interpolation_policy
-            )
-            if self.geom == "SPH":
-                geom = "SPH"
-                radius = atmo.radius
+            if self.geom is None:
+                geom = self.rbf_auto_geometry(teff, logg, monh)
+                subset = "SPH" if geom == "SPH" else "ALL"
             else:
-                geom = "PP"
-                radius = None
+                geom = subset = self.geom
+            atmo = self.interpolate_RBF(
+                teff, logg, monh, self.rbf_grid(subset), interpolation_policy
+            )
+            radius = atmo.radius if geom == "SPH" else None
         else:
             # Find the corner models bracketing the given values
             icor = self.find_corner_models(teff, logg, monh, atmo_grid)
@@ -614,6 +633,57 @@ class AtmosphereInterpolator:
         atmo.interpolation_monh = float(monh)
 
         return atmo
+
+    def rbf_grid(self, subset):
+        """
+        RbfGrid of the spherical ("SPH"), plane-parallel ("PP") or all ("ALL")
+        models of self.atmo_grid. Built on first use and cached until the grid
+        object changes; a source name can be shared by different grids.
+        height and radius are interpolated for "SPH" only.
+        """
+        if self.rbf_source_grid is not self.atmo_grid:
+            self.rbf_source_grid = self.atmo_grid
+            self.rbf_grids = {}
+        if subset not in self.rbf_grids:
+            grid = self.atmo_grid
+            if subset == "SPH":
+                grid = grid[grid.radius > 1]
+            elif subset == "PP":
+                grid = grid[grid.radius <= 1]
+            geometry = "SPH" if subset == "SPH" else "PP"
+            self.rbf_grids[subset] = RbfGrid(grid, geometry)
+        return self.rbf_grids[subset]
+
+    def rbf_auto_geometry(self, teff, logg, monh):
+        """
+        Geometry of an RBF interpolation with geom=None (#44): spherical if all
+        models used are spherical, otherwise plane-parallel.
+
+        For RBF the models of the grid cell around the query decide, as in the
+        corner method. If all of them are spherical, only spherical models are
+        used, so the rule holds for every model of the fit. Missing models are
+        ignored. The query must also be inside the range of the spherical
+        models, so a spherical result is never extrapolated where the full
+        grid covers the query.
+
+        Returns
+        -------
+        geom : {"SPH", "PP"}
+        """
+        full = self.rbf_grid("ALL")
+        point = full.query_vector(teff=teff, logg=logg, monh=monh)
+        rows = full.cell_models(point)
+        if len(rows) == 0:
+            logger.info(
+                "RBF interpolation: no grid model around %s; using plane-parallel "
+                "geometry.",
+                full.describe_point(point),
+            )
+            return "PP"
+        if np.all(np.asarray(full.sav_grid["radius"])[rows] > 1):
+            if self.rbf_grid("SPH").contains(point):
+                return "SPH"
+        return "PP"
 
     def interpolate_RBF(self, teff, logg, monh, rbf_grid, interpolation_policy="allow"):
         """

@@ -28,6 +28,11 @@ below says otherwise.
   level, once per cell. Grid models with non-positive values are reported and
   left out, and grids with several models at one (Teff, log g, [M/H]) point
   are rejected.
+- With `sme.atmo.geom = None`, RBF chooses the geometry from the grid models
+  around the query, the same models the corner method uses (#44). If all of
+  them are spherical and the query is within the range of the spherical models,
+  it interpolates the spherical models only, with height and radius; otherwise
+  all models in plane-parallel geometry.
 
 ### Changed
 
