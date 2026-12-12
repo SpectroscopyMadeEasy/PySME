@@ -1,5 +1,74 @@
 # Changelog
 
+## v1.4.0 - unreleased
+
+Fit values and synthesized spectra are the same as in 1.3.2, except where a fix
+below says otherwise.
+
+### Added
+
+- `sme.fitresults.abundances` gives A(X), the abundance used in synthesis, of
+  every fitted or derived abundance. `sme.fitresults.values` is unchanged: for
+  `"abund X"` it does not include [M/H].
+- A compact storage format for NLTE departure coefficient grids, with the
+  converter `python -m pysme.nlte_compact SOURCE TARGET [--verify]`. PySME
+  reads original and compact grids. Only the grids of version 1.10 of the file
+  format (`nlte_*_pysme.grd`) can be converted, not the older `marcs2012_*.grd`.
+
+### Changed
+
+- The default of `sme.atmo.geom` is now `None`: the geometry is chosen from the
+  models used in the interpolation, spherical if all of them are spherical and
+  plane-parallel otherwise (#44). Where the old default, `"PP"`, worked, the
+  interpolated atmosphere is the same in our tests with `marcs2012.sav` and
+  `marcs2014.sav`. With `marcs2014.sav`, giants that gave an error are now
+  computed in spherical geometry. Set `sme.atmo.geom = "PP"` for the old
+  behaviour. Structures loaded from a file keep the geometry saved in them.
+  PySME 1.3 reads a structure saved with `None` as `"PP"`. With
+  `mu_dynamic = True`, set `geom = "SPH"`: with the automatic choice, a fit of
+  log g can stop where the grid changes from spherical to plane-parallel.
+- The default download links of the NLTE grids of 17 elements point to compact
+  versions of the grids (4.7 GB in total instead of 95 GB), with the original
+  grids as a fallback. The departure coefficients of the compact grids differ
+  from the originals by at most 6.5e-8 (relative).
+- Where the first download addresses of a data file are copies of one file (the
+  same `md5`), PySME tests their speed and downloads from the fastest one. The
+  wait for each server is limited to about 3 s, and there is no test without
+  network access. `data.preferred_mirror` in the configuration file chooses a server
+  instead.
+
+### Deprecated
+
+- Reading `sme.abund["X"]` or `sme["abund X"]`, and setting `sme["abund X"]`, now
+  give a `FutureWarning`, as setting `sme.abund["X"]` already did. These forms
+  read the abundance with [M/H] but set it without. Use `sme.abund.A["X"]`, or
+  `sme.abund.pattern["X"]` for the value without [M/H]. Both are on the H=12
+  scale, while the old forms follow `sme.abund.type`, which differs for
+  structures read from IDL SME files. The old forms will be removed, not before
+  1.6.0. The fit parameter names `"abund X"` stay.
+
+### Fixed
+
+- With `sme.atmo.geom = None`, the first interpolation replaced `None` by the
+  geometry it had chosen, so later ones were restricted to it. A dwarf computed
+  after a giant used spherical models extrapolated from giants; a giant after a
+  dwarf, or a second synthesis near the boundary, gave an error.
+- After `solve`, `sme.atmo` could be left as the atmosphere of the last step of
+  the Jacobian, slightly off the returned parameters (13 K in a test). It is now
+  the atmosphere of the returned spectrum. Fit results were not affected.
+- String records of 10000 bytes or more in NLTE grid files were silently
+  truncated when read (the type name `S<size>` was cut to five characters).
+- Setting a different grid file for an NLTE element with `sme.nlte.set_nlte` kept
+  using the grid read from the old file.
+- An NLTE grid whose first grid node has no record could not be read. The size of
+  a record is now taken from the header of a compact grid, and from the first
+  node that has a record in the original format.
+
+### Internal
+
+- All reading, writing and converting of abundances in the solver is in one place,
+  to avoid errors like the NLTE bounds bug fixed in 1.3.1.
+
 ## v1.3.2 - 2026-12-11
 
 Bug-fix release. Results change only in the cases below.

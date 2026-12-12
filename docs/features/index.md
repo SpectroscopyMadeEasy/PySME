@@ -126,8 +126,8 @@ sme.abund.A["Ca"] = 4.71
 sme.abund.xm["Mg"] = 0.40
 ```
 
-The older forms `sme.abund["X"]` and `sme["abund X"]` will be retired in a future
-version.
+The older forms `sme.abund["X"]` and `sme["abund X"]` are deprecated since PySME
+1.4.0.
 
 [How to set abundances](../fundamentals/abund.md)
 
