@@ -14,6 +14,25 @@ below says otherwise.
   converter `python -m pysme.nlte_compact SOURCE TARGET [--verify]`. PySME
   reads original and compact grids. Only the grids of version 1.10 of the file
   format (`nlte_*_pysme.grd`) can be converted, not the older `marcs2012_*.grd`.
+- Optional radial basis function (RBF) interpolation of model atmospheres
+  (`sme.atmo.interp = "RBF"`), as an alternative to the default corner-model
+  interpolation. Each query is fit to its 64 nearest grid models (more when
+  distances tie) instead of the 8 bracketing corner models. The structure is
+  interpolated in log space, and the abundance pattern together with it.
+- RBF neighbors are chosen in grid-step units, so an axis with uneven steps
+  (e.g. 1 dex [M/H] steps at the metal-poor end of MARCS) still contributes
+  several values to each fit. Axes with a single value are left out of the fit.
+- RBF queries outside the grid range are reported at INFO level and
+  extrapolated; `interp_atmo_grid(..., interpolation_policy="error")` raises
+  instead. Queries in a grid cell with missing models are reported at INFO
+  level, once per cell. Grid models with non-positive values are reported and
+  left out, and grids with several models at one (Teff, log g, [M/H]) point
+  are rejected.
+- With `sme.atmo.geom = None`, RBF chooses the geometry from the grid models
+  around the query, the same models the corner method uses (#44). If all of
+  them are spherical and the query is within the range of the spherical models,
+  it interpolates the spherical models only, with height and radius; otherwise
+  all models in plane-parallel geometry.
 
 ### Changed
 
