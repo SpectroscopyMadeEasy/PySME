@@ -1204,9 +1204,19 @@ class SME_Structure(Parameters):
         ----------
         filename : str
             filename to save the structure at
-        compressed : bool, optional
-            whether to compress the output, by default False
+        format : {"flex", "fits", "json"}, optional
+            The default, "flex", writes the ``.sme`` file that :meth:`load`
+            reads. "fits" and "json" are deprecated since PySME 1.4.0: ``load``
+            cannot read them back.
         """
+        if format in ("fits", "json"):
+            warnings.warn(
+                f'save(format="{format}") is deprecated since PySME 1.4.0 and '
+                "will be removed in a later release. PySME cannot read these files "
+                'back; use the default format="flex".',
+                FutureWarning,
+                stacklevel=2,
+            )
         persistence.save(filename, self, format=format, _async=_async)
 
     @staticmethod

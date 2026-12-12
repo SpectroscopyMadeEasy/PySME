@@ -10,7 +10,7 @@ PySME can be installed through PyPI (recommended; stable release) or from GitHub
       v0.6.23 is not recommended: it has an NLTE line-indexing defect (see the [NLTE documentation](../concepts/nlte.md)) and can run code when it loads a `.sme` file.
 - Windows: via WSL2 (install/run PySME inside the Linux subsystem). PySME 1.3.0 and later also provide a native x64 wheel (see [Native Windows wheel](#native-windows-wheel)).
 - Python versions: 
-    - 3.10–3.13.
+    - 3.11–3.14.
     - PySME 1.3 is the last release series that supports Python 3.10.
 ```
 

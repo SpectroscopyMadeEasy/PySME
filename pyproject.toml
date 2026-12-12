@@ -8,7 +8,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "pysme-astro"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dynamic = ["version"]
 description = "Spectroscopy Made Easy"
 readme = { file = "README.md", content-type = "text/markdown" }
@@ -28,7 +28,7 @@ dependencies = [
   "colorlog>=6.7",
   "emcee>=3.1",
   "pybtex>=0.24",
-  "flex-format>=0.2.18",
+  "flex-format>=0.2.18,<0.3",
   "plotly>=5.11,<6.0",
   "matplotlib>=3.6,<4.0",
   "requests>=2.28,<3.0",
@@ -38,10 +38,10 @@ dependencies = [
 
 classifiers = [
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS :: MacOS X",
   "Operating System :: Microsoft :: Windows",
@@ -77,7 +77,7 @@ sdist.include = [
 provider = "scikit_build_core.metadata.setuptools_scm"
 
 [tool.cibuildwheel]
-build = "cp310-* cp311-* cp312-* cp313-*"
+build = "cp311-* cp312-* cp313-* cp314-*"
 skip = "*-musllinux_* *-win*"
 test-requires = "pytest"
 test-command = "pytest -q {project}/test/test_dll.py::test_basic {project}/test/test_dll.py::test_transf"
