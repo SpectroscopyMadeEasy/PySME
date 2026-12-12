@@ -446,9 +446,9 @@ class RbfGrid:
     def read_in_grid(self, sav_grid):
         """
         Fill array_for_interpol with one row per grid point: all vector fields,
-        then the scalars, then the realized H=12 abundance pattern (already
-        logarithmic). Fitting the realized pattern with the same weights keeps it
-        consistent with the interpolated monh.
+        then the scalars, then the H=12 abundance pattern (already logarithmic,
+        without [M/H]). The pattern and monh are fit with the same weights, so
+        A(X) = pattern + monh stays consistent with the interpolated monh.
         """
         self.n_abund = sav_grid["abund"].shape[-1]
         n_vector_cols = len(self.vtags) * self.depthpoints
@@ -468,13 +468,13 @@ class RbfGrid:
                     self.array_for_interpol[i, n_vector_cols + s] = (
                         self.to_interp_space_scalar(stag, atmo[stag])
                     )
-                abund = self._realized_abund_h12(atmo)
+                abund = self._abund_pattern_h12(atmo)
                 self.array_for_interpol[i, abund_offset:] = abund
 
-    def _realized_abund_h12(self, relevant_atmo):
+    def _abund_pattern_h12(self, relevant_atmo):
         """
-        Realized (metallicity included) H=12 abundance pattern of a grid model.
-        Abund._pattern already holds it (checked on MARCS grids).
+        H=12 abundance pattern of a grid model, without [M/H]. Since 1.3.0 the
+        grid record's Abund holds it (see grid_record_abund).
         """
         return np.array(relevant_atmo["abund"]._pattern, dtype=float, copy=True)
 
@@ -678,7 +678,7 @@ class AtmosphereInterpolator:
 
         # The abundance pattern is part of the fit (see RbfGrid.read_in_grid).
         # Replacing atmo.abund would reset atmo.monh, so the interpolated monh is
-        # carried over; the pattern is already realized, so it isn't applied twice.
+        # carried over; the pattern excludes [M/H], so it isn't applied twice.
         abund_offset = n_vector_cols + len(rbf_grid.stags)
         interpolated_pattern = target_vector[abund_offset:]
         interpolated_monh = atmo.monh

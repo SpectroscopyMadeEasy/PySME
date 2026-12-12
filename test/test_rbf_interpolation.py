@@ -43,8 +43,8 @@ def _make_synthetic_grid(
     temp_value and placeholder values for the other fields.
 
     The abundances are _SOLAR_H12 with abund_shift added to the metals:
-    a constant, or a function of monh (e.g. solar + monh, like a realized
-    pattern). They are stored in "sme" format, like a real grid.
+    a constant, or a function of monh (e.g. solar + monh, the composition a
+    real grid stores). They are stored in "sme" format, like a real grid.
     """
     combos = [(t, g, m) for t in teffs for g in loggs for m in monhs]
     natmo = len(combos)
@@ -338,24 +338,44 @@ def test_rbf_rejects_grid_with_several_models_at_one_point():
         interpolator.interp_atmo_grid(grid, 5000.0, 4.0, 0.0)
 
 
-def test_rbf_abundance_stays_consistent_with_interpolated_metallicity():
-    # Each model's abundances are solar shifted by its own monh, like the
-    # realized patterns in marcs2014.sav
+def _abundance_grid():
+    # Each model stores solar shifted by its own monh, like marcs2014.sav
     teffs, loggs, monhs = [4900.0, 5100.0], [3.8, 4.2], [-2.0, -1.0, 0.0]
-    grid = _make_synthetic_grid(
+    return _make_synthetic_grid(
         "abundance_grid", teffs, loggs, monhs, temp_value=5000.0,
         abund_shift=lambda monh: monh,
     )
+
+
+def test_rbf_abundance_stays_consistent_with_interpolated_metallicity():
+    # Since 1.3.0 the pattern of a grid model excludes [M/H], and A(X) is the
+    # pattern plus [M/H]
     interpolator = AtmosphereInterpolator(interp="RBF")
-
     query_monh = -1.4  # between two grid values
-    atmo = interpolator.interp_atmo_grid(grid, 5000.0, 4.0, query_monh)
+    atmo = interpolator.interp_atmo_grid(_abundance_grid(), 5000.0, 4.0, query_monh)
 
-    # The abundances must match the atmosphere's own interpolated monh (which is
-    # only close to the query), not those of the nearest grid point
-    expected_fe = _SOLAR_H12[elements_dict["Fe"]] + atmo.monh
+    # A(Fe) must follow the atmosphere's own interpolated monh (which is only
+    # close to the query), not that of the nearest grid point
+    solar_fe = _SOLAR_H12[elements_dict["Fe"]]
+    assert np.isclose(atmo.abund.pattern["Fe"], solar_fe, atol=1e-6)
+    assert np.isclose(atmo.abund.A["Fe"], solar_fe + atmo.monh, atol=1e-6)
 
-    assert np.isclose(atmo.abund.get_pattern_abundance("Fe"), expected_fe, atol=1e-6)
+
+def test_rbf_abundance_pattern_matches_corner_method():
+    grid = _abundance_grid()
+    rbf = AtmosphereInterpolator(interp="RBF").interp_atmo_grid(
+        grid, 5000.0, 4.0, -1.4
+    )
+    corner = AtmosphereInterpolator(interp="TAU").interp_atmo_grid(
+        grid, 5000.0, 4.0, -1.4
+    )
+
+    np.testing.assert_allclose(
+        rbf.abund.get_pattern("H=12", raw=True),
+        corner.abund.get_pattern("H=12", raw=True),
+        atol=1e-6,
+        equal_nan=True,
+    )
 
 
 def test_rbf_interpolates_spherical_geometry():
