@@ -139,6 +139,32 @@ def test_h_stark_convolution_field(filename):
         loaded.h_stark_convolution = "unknown"
 
 
+@pytest.mark.parametrize("fmt", ["fits", "json"])
+def test_save_fits_and_json_are_deprecated(tmp_path, monkeypatch, fmt):
+    # The writing itself is replaced: flex-format 0.2.18's FITS writer already
+    # fails with current NumPy (np.str), and only the warning is tested here.
+    from pysme import persistence
+
+    calls = []
+    monkeypatch.setattr(
+        persistence, "save", lambda filename, sme, format, _async: calls.append(format)
+    )
+    with pytest.warns(FutureWarning, match=f'format="{fmt}"') as record:
+        SME_Struct().save(str(tmp_path / "out"), format=fmt)
+    # The warning points at this file, the caller, not at PySME
+    assert record[0].filename == __file__
+    assert calls == [fmt]
+
+
+def test_save_default_format_gives_no_warning(tmp_path):
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        SME_Struct().save(str(tmp_path / "out"))
+    assert (tmp_path / "out.sme").exists()
+
+
 def test_load_idl_savefile(cwd):
     filename = "{}/testcase1.inp".format(cwd)
     sme = SME_Struct.load(filename)

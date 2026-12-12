@@ -52,6 +52,9 @@ below says otherwise.
   scale, while the old forms follow `sme.abund.type`, which differs for
   structures read from IDL SME files. The old forms will be removed, not before
   1.6.0. The fit parameter names `"abund X"` stay.
+- `sme.save(filename, format="fits")` and `format="json"` give a `FutureWarning`.
+  `SME_Structure.load` cannot read these files, so only the default `.sme`
+  format can be read back.
 
 ### Fixed
 
