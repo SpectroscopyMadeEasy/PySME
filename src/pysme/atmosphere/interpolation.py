@@ -490,8 +490,9 @@ class AtmosphereInterpolator:
 
         self.source = None
         self.atmo_grid = None
-        self.rbf_grid = None
-        self.rbf_grid_key = None
+        # RbfGrids by model subset, built from rbf_source_grid
+        self.rbf_source_grid = None
+        self.rbf_grids = {}
         self.verbose = verbose
 
     def interp_atmo_grid(
@@ -554,13 +555,15 @@ class AtmosphereInterpolator:
         interp = self.determine_interpolation_scale(self.interp, atmo_grid)
 
         if interp == "RBF":
-            # The RbfGrid is cached until the grid source or geometry changes
-            rbf_key = (self.source, self.geom)
-            if not isinstance(self.rbf_grid, RbfGrid) or self.rbf_grid_key != rbf_key:
-                self.rbf_grid = RbfGrid(atmo_grid, self.geom)
-                self.rbf_grid_key = rbf_key
+            # Cached until the grid object changes; a source name can be
+            # shared by different grids
+            if self.rbf_source_grid is not self.atmo_grid:
+                self.rbf_source_grid = self.atmo_grid
+                self.rbf_grids = {}
+            if self.geom not in self.rbf_grids:
+                self.rbf_grids[self.geom] = RbfGrid(atmo_grid, self.geom)
             atmo = self.interpolate_RBF(
-                teff, logg, monh, self.rbf_grid, interpolation_policy
+                teff, logg, monh, self.rbf_grids[self.geom], interpolation_policy
             )
             if self.geom == "SPH":
                 geom = "SPH"

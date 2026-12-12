@@ -75,6 +75,12 @@ def _make_synthetic_grid(
     return grid
 
 
+def _cached_rbf_grid(interpolator):
+    # The one RbfGrid the interpolator has built so far
+    (rbf_grid,) = interpolator.rbf_grids.values()
+    return rbf_grid
+
+
 def test_rbf_cache_invalidated_on_source_change():
     teffs, loggs, monhs = [4900.0, 5100.0], [3.8, 4.2], [-0.2, 0.2]
     grid_a = _make_synthetic_grid("grid_a", teffs, loggs, monhs, temp_value=5000.0)
@@ -91,6 +97,32 @@ def test_rbf_cache_invalidated_on_source_change():
     assert np.allclose(atmo_a.temp, 5000.0)
     assert np.allclose(atmo_b.temp, atmo_b_fresh.temp)
     assert not np.allclose(atmo_b.temp, atmo_a.temp)
+
+
+def test_rbf_cache_keyed_by_grid_object_not_source_name():
+    teffs, loggs, monhs = [4900.0, 5100.0], [3.8, 4.2], [-0.2, 0.2]
+    grid_a = _make_synthetic_grid("same_name", teffs, loggs, monhs, temp_value=5000.0)
+    grid_b = _make_synthetic_grid("same_name", teffs, loggs, monhs, temp_value=6000.0)
+
+    interpolator = AtmosphereInterpolator(interp="RBF")
+    atmo_a = interpolator.interp_atmo_grid(grid_a, 5000.0, 4.0, 0.0)
+    atmo_b = interpolator.interp_atmo_grid(grid_b, 5000.0, 4.0, 0.0)
+
+    assert np.allclose(atmo_a.temp, 5000.0)
+    assert np.allclose(atmo_b.temp, 6000.0)
+
+
+def test_rbf_cache_reused_for_the_same_grid_object():
+    teffs, loggs, monhs = [4900.0, 5100.0], [3.8, 4.2], [-0.2, 0.2]
+    grid = _make_synthetic_grid("reused_grid", teffs, loggs, monhs, temp_value=5000.0)
+
+    interpolator = AtmosphereInterpolator(interp="RBF")
+    interpolator.interp_atmo_grid(grid, 5000.0, 4.0, 0.0)
+    cached = dict(interpolator.rbf_grids)
+    interpolator.interp_atmo_grid(grid, 4950.0, 3.9, 0.1)
+
+    assert len(cached) == 1
+    assert all(interpolator.rbf_grids[key] is rbf for key, rbf in cached.items())
 
 
 def _single_monh_grid():
@@ -115,7 +147,7 @@ def test_rbf_handles_single_valued_metallicity_axis():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         atmo = interpolator.interp_atmo_grid(_single_monh_grid(), 4900.0, 3.8, 0.0)
-    assert list(interpolator.rbf_grid.active_axes) == [True, True, False]
+    assert list(_cached_rbf_grid(interpolator).active_axes) == [True, True, False]
     assert np.all(np.isfinite(atmo.temp))
     assert np.allclose(atmo.temp, _log_linear_temp(4900.0, 3.8), rtol=1e-6)
 
@@ -322,7 +354,7 @@ def test_rbf_drops_and_reports_model_with_non_positive_values(caplog):
     assert len(warnings) == 1
     assert "Teff=5100, log(g)=3.8, [M/H]=0.2" in warnings[0]
     assert "xna=-1 at depth point 0" in warnings[0]
-    assert interpolator.rbf_grid.gridpoints == len(grid) - 1
+    assert _cached_rbf_grid(interpolator).gridpoints == len(grid) - 1
     assert np.all(np.isfinite(atmo.xna))
 
 
