@@ -21,6 +21,16 @@
   "nlte_Na_multi_full.grd": "nlte_grids/nlte_Na_multi_full_v1.0.0.grd.gz",
   "nlte_Na_multi_sun.grd": "nlte_grids/nlte_Na_multi_sun_v1.0.0.grd.gz",
   "nlte_Al_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598519",
+      "md5": "48de34d91b29625ce7a7e2c4f583f498",
+      "size": 138763045
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Al_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "48de34d91b29625ce7a7e2c4f583f498",
+      "size": 138763045
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53708",
     "nlte_grids/nlte_Al_scatt_Aug2020_pysme.grd.gz",
     {
@@ -30,6 +40,16 @@
     }
   ],
   "nlte_Ba_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598520",
+      "md5": "7ac52c9a7ca3a82011ae38be0f8a2aa0",
+      "size": 423854073
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Ba_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "7ac52c9a7ca3a82011ae38be0f8a2aa0",
+      "size": 423854073
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53692",
     "nlte_grids/nlte_Ba_scatt_Aug2020_pysme.grd.gz",
     {
@@ -39,6 +59,16 @@
     }
   ],
   "nlte_Ca_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598525",
+      "md5": "9362d38e30ac63d7e9b847445b17bc0a",
+      "size": 340939264
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Ca_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "9362d38e30ac63d7e9b847445b17bc0a",
+      "size": 340939264
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53678",
     "nlte_grids/nlte_Ca_scatt_Aug2020_pysme.grd.gz",
     {
@@ -48,6 +78,16 @@
     }
   ],
   "nlte_C_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598523",
+      "md5": "3706e4a6415910c6c3c95bf56dfb82ba",
+      "size": 149519285
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_C_ama51_Feb2022_pysme_compact.grd/content",
+      "md5": "3706e4a6415910c6c3c95bf56dfb82ba",
+      "size": 149519285
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53691",
     "nlte_grids/nlte_C_ama51_Feb2022_pysme.grd.gz",
     {
@@ -57,6 +97,16 @@
     }
   ],
   "nlte_H_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598529",
+      "md5": "2144ac3a22871776b9cdcb8d564e30b0",
+      "size": 16658091
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_H_ama51_Oct2022_pysme_compact.grd/content",
+      "md5": "2144ac3a22871776b9cdcb8d564e30b0",
+      "size": 16658091
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53679",
     {
       "url": "https://zenodo.org/api/records/15062813/files/nlte_H_ama51_Oct2022_pysme.grd/content",
@@ -65,6 +115,16 @@
     }
   ],
   "nlte_K_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598530",
+      "md5": "8f099614f970caaef3f831e5e3d2712a",
+      "size": 244996733
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_K_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "8f099614f970caaef3f831e5e3d2712a",
+      "size": 244996733
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53706",
     "nlte_grids/nlte_K_scatt_Aug2020_pysme.grd.gz",
     {
@@ -74,6 +134,16 @@
     }
   ],
   "nlte_Li_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598531",
+      "md5": "77fc0d65a05dc61c163fb87301df7314",
+      "size": 274280684
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Li_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "77fc0d65a05dc61c163fb87301df7314",
+      "size": 274280684
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53681",
     "nlte_grids/nlte_Li_scatt_Aug2020_pysme.grd.gz",
     {
@@ -83,6 +153,16 @@
     }
   ],
   "nlte_Mg_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598532",
+      "md5": "396385b4c7d12173e23ec71031d1905b",
+      "size": 395339060
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Mg_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "396385b4c7d12173e23ec71031d1905b",
+      "size": 395339060
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53695",
     "nlte_grids/nlte_Mg_scatt_Aug2020_pysme.grd.gz",
     {
@@ -92,6 +172,16 @@
     }
   ],
   "nlte_Mn_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598533",
+      "md5": "e520c287e6be1fa16c55fb49a5d37be2",
+      "size": 748851311
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Mn_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "e520c287e6be1fa16c55fb49a5d37be2",
+      "size": 748851311
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53689",
     "nlte_grids/nlte_Mn_scatt_Aug2020_pysme.grd.gz",
     {
@@ -101,6 +191,16 @@
     }
   ],
   "nlte_Na_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598535",
+      "md5": "4beb9e33c95f77da138ba2aa935d5479",
+      "size": 94918204
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Na_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "4beb9e33c95f77da138ba2aa935d5479",
+      "size": 94918204
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53686",
     "nlte_grids/nlte_Na_scatt_Aug2020_pysme.grd.gz",
     {
@@ -110,6 +210,16 @@
     }
   ],
   "nlte_N_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598534",
+      "md5": "b8aa0a77d9ada26b5000ef689530a4d3",
+      "size": 123936287
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_N_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "b8aa0a77d9ada26b5000ef689530a4d3",
+      "size": 123936287
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53698",
     "nlte_grids/nlte_N_scatt_Aug2020_pysme.grd.gz",
     {
@@ -119,6 +229,16 @@
     }
   ],
   "nlte_O_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598536",
+      "md5": "347c889d5d813a1666061a56589d9ede",
+      "size": 146560945
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_O_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "347c889d5d813a1666061a56589d9ede",
+      "size": 146560945
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53710",
     "nlte_grids/nlte_O_scatt_Aug2020_pysme.grd.gz",
     {
@@ -128,6 +248,16 @@
     }
   ],
   "nlte_Si_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598538",
+      "md5": "3b58287e31ab380b2b71c2805d1b9ac2",
+      "size": 207474704
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Si_scatt_Aug2020_pysme_compact.grd/content",
+      "md5": "3b58287e31ab380b2b71c2805d1b9ac2",
+      "size": 207474704
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53704",
     "nlte_grids/nlte_Si_scatt_Aug2020_pysme.grd.gz",
     {
@@ -137,6 +267,16 @@
     }
   ],
   "nlte_Fe_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598528",
+      "md5": "73a24b00b5162a182cbfdda670b281f8",
+      "size": 83091550
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Fe_ama51_Feb2022_pysme_compact.grd/content",
+      "md5": "73a24b00b5162a182cbfdda670b281f8",
+      "size": 83091550
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53687",
     "nlte_grids/nlte_Fe_ama51_Feb2022_pysme.grd.gz",
     {
@@ -146,6 +286,16 @@
     }
   ],
   "nlte_Ti_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598539",
+      "md5": "a0f227d3d7efebe5181906c61d543631",
+      "size": 707374702
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Ti_ama51_Aug2024_pysme_compact.grd/content",
+      "md5": "a0f227d3d7efebe5181906c61d543631",
+      "size": 707374702
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53711",
     "nlte_grids/nlte_Ti_ama51_Aug2024_pysme.grd.gz",
     {
@@ -167,6 +317,16 @@
   "marcs2012_O.grd": "nlte_grids/marcs2012_O_v1.0.0.grd.gz",
   "marcs2012_Si.grd": "nlte_grids/marcs2012_Si_v1.0.0.grd.gz",
   "nlte_S_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598537",
+      "md5": "2de8db210c3866cbda3c0d12b699ec60",
+      "size": 188890652
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_S_ama51_Sep2024_pysme_compact.grd/content",
+      "md5": "2de8db210c3866cbda3c0d12b699ec60",
+      "size": 188890652
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53685",
     {
       "url": "https://zenodo.org/api/records/17064337/files/nlte_S_ama51_Sep2024_pysme.grd/content",
@@ -175,6 +335,16 @@
     }
   ],
   "nlte_Cu_pysme.grd": [
+    {
+      "url": "https://nadc.china-vo.org/res/file_upload/download?id=1598527",
+      "md5": "9495031f4d157dd8be1d860fc3420e6d",
+      "size": 379123589
+    },
+    {
+      "url": "https://zenodo.org/api/records/24801209/files/nlte_Cu_caliskan_Oct2024_pysme_compact.grd/content",
+      "md5": "9495031f4d157dd8be1d860fc3420e6d",
+      "size": 379123589
+    },
     "https://nadc.china-vo.org/res/file_upload/download?id=53734",
     {
       "url": "https://zenodo.org/api/records/15062813/files/nlte_Cu_caliskan_Oct2024_pysme.grd/content",

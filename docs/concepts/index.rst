@@ -12,6 +12,6 @@ Core model and data concepts behind PySME.
    nlte.md
    fitparameters.md
    fitresults.md
-   lsf.md
+   lfs.md
    data_files.md
    system_info.md

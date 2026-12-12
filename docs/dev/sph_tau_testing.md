@@ -27,7 +27,7 @@ sme.atmo.interp = "TAU"
 sme.atmo.depth = "TAU"
 ```
 
-See [atmosphere configuration](../concepts/atmosphere.md#spherical-transfer-on-optical-depth)
+See [atmosphere configuration](../concepts/atmosphere.md#spherical-rt-on-optical-depth)
 for coordinate conventions and the distinction between interpolation and
 transfer. This does not convert a Rosseland depth grid into a monochromatic
 one. The native ABI is documented in `smelib/docs/spherical_tau.md`.

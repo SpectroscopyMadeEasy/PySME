@@ -1,6 +1,139 @@
 # Changelog
 
-## Unreleased
+## v1.4.0 - unreleased
+
+Fit values and synthesized spectra are the same as in 1.3.2, except where a fix
+below says otherwise.
+
+### Added
+
+- `sme.fitresults.abundances` gives A(X), the abundance used in synthesis, of
+  every fitted or derived abundance. `sme.fitresults.values` is unchanged: for
+  `"abund X"` it does not include [M/H].
+- A compact storage format for NLTE departure coefficient grids, with the
+  converter `python -m pysme.nlte_compact SOURCE TARGET [--verify]`. PySME
+  reads original and compact grids. Only the grids of version 1.10 of the file
+  format (`nlte_*_pysme.grd`) can be converted, not the older `marcs2012_*.grd`.
+
+### Changed
+
+- The default of `sme.atmo.geom` is now `None`: the geometry is chosen from the
+  models used in the interpolation, spherical if all of them are spherical and
+  plane-parallel otherwise (#44). Where the old default, `"PP"`, worked, the
+  interpolated atmosphere is the same in our tests with `marcs2012.sav` and
+  `marcs2014.sav`. With `marcs2014.sav`, giants that gave an error are now
+  computed in spherical geometry. Set `sme.atmo.geom = "PP"` for the old
+  behaviour. Structures loaded from a file keep the geometry saved in them.
+  PySME 1.3 reads a structure saved with `None` as `"PP"`. With
+  `mu_dynamic = True`, set `geom = "SPH"`: with the automatic choice, a fit of
+  log g can stop where the grid changes from spherical to plane-parallel.
+- The default download links of the NLTE grids of 17 elements point to compact
+  versions of the grids (4.7 GB in total instead of 95 GB), with the original
+  grids as a fallback. The departure coefficients of the compact grids differ
+  from the originals by at most 6.5e-8 (relative).
+- Where the first download addresses of a data file are copies of one file (the
+  same `md5`), PySME tests their speed and downloads from the fastest one. The
+  wait for each server is limited to about 3 s, and there is no test without
+  network access. `data.preferred_mirror` in the configuration file chooses a server
+  instead.
+
+### Deprecated
+
+- Reading `sme.abund["X"]` or `sme["abund X"]`, and setting `sme["abund X"]`, now
+  give a `FutureWarning`, as setting `sme.abund["X"]` already did. These forms
+  read the abundance with [M/H] but set it without. Use `sme.abund.A["X"]`, or
+  `sme.abund.pattern["X"]` for the value without [M/H]. Both are on the H=12
+  scale, while the old forms follow `sme.abund.type`, which differs for
+  structures read from IDL SME files. The old forms will be removed, not before
+  1.6.0. The fit parameter names `"abund X"` stay.
+
+### Fixed
+
+- With `sme.atmo.geom = None`, the first interpolation replaced `None` by the
+  geometry it had chosen, so later ones were restricted to it. A dwarf computed
+  after a giant used spherical models extrapolated from giants; a giant after a
+  dwarf, or a second synthesis near the boundary, gave an error.
+- After `solve`, `sme.atmo` could be left as the atmosphere of the last step of
+  the Jacobian, slightly off the returned parameters (13 K in a test). It is now
+  the atmosphere of the returned spectrum. Fit results were not affected.
+- String records of 10000 bytes or more in NLTE grid files were silently
+  truncated when read (the type name `S<size>` was cut to five characters).
+- Setting a different grid file for an NLTE element with `sme.nlte.set_nlte` kept
+  using the grid read from the old file.
+- An NLTE grid whose first grid node has no record could not be read. The size of
+  a record is now taken from the header of a compact grid, and from the first
+  node that has a record in the original format.
+
+### Internal
+
+- All reading, writing and converting of abundances in the solver is in one place,
+  to avoid errors like the NLTE bounds bug fixed in 1.3.1.
+
+## v1.3.2 - 2026-12-11
+
+Bug-fix release. Results change only in the cases below.
+
+### Fixed
+
+- An NLTE element without any line in the current line list was removed from
+  `sme.nlte` for good, so it was computed in LTE afterwards, also when its lines
+  were back, and the removal was saved with the structure. This also happened
+  inside the central-depth line selection (`line_select_method = "cdr"`,
+  `update_cdr`), which synthesizes the line list in chunks: central depths could
+  be those of LTE. The element now stays in the NLTE setup. If you reused one
+  structure with several line lists, check `sme.nlte.elements` in saved files
+  and set missing elements again with `sme.nlte.set_nlte`. A CDR cache written
+  by an earlier version for an NLTE calculation can hold those LTE depths; delete
+  it so that it is computed again. Reported by Henrik Jönsson (#81).
+- When one structure was given a new line list, the NLTE level matching of an
+  earlier line list could now and then be applied to it, putting departure
+  coefficients on the wrong lines.
+- After `solve`, derived parameters (`derived_param`) could be left at the values
+  of the last step of the Jacobian, one finite-difference step away from the
+  returned fit parameters. They are now those of the returned spectrum. The
+  fitted values were not affected.
+
+## v1.3.1 - 2026-12-10
+
+Bug-fix release. Synthesized spectra are the same as in 1.3.0 (to about 4e-15 in
+normalized flux where the new FFT convolution is used). **Fits of NLTE
+abundances can give different results.**
+
+### Fixed
+
+- The automatic bounds of a free abundance of an NLTE element were shifted by
+  `-[M/H]` (since 1.0.2). At [M/H] = -2 a fit could not go below [X/Fe] = 0, and
+  results stuck at that limit. Fits of NLTE abundances with [M/H] far from 0 that
+  end at a bound should be repeated. Reported by Pontus Strand.
+- After `solve`, `sme.fitresults.chisq`, `sme.fitresults.residuals` and the
+  uncertainties derived from them did not include `sme.telluric`, although the
+  fit minimised the residuals with it: with a telluric spectrum set they were
+  wrong (reduced chi-square about 10 times too large in a test with a 15 % deep
+  telluric line, and the fit uncertainties about 3 times too large). They now
+  come from `result.fun` at the returned parameters. Without a telluric spectrum
+  the results are unchanged in the cases we tested. Reported by Henrik Jönsson.
+- When `least_squares` stops on a trial step that it rejects, `sme.synth`,
+  `sme.cont`, `sme.vrad` and `sme.cscale` belonged to that rejected step.
+  `solve` now synthesizes once more at the returned parameters in that case.
+- A NaN pixel in the observed spectrum no longer adds a zero to
+  `sme.fitresults.residuals`, which had one element more than there were fitted
+  pixels.
+- `ValdFile.save` wrote the abundances in the H=12 format and without [M/H],
+  while VALD files, and PySME when reading them, use the SME format with [M/H]
+  included. The abundances of a saved line list were wrong when read back.
+  Spectra synthesized with PySME were not affected.
+
+### Performance
+
+- `Synthesizer.integrate_flux` convolves the intensities with the macroturbulence
+  and rotation kernels by FFT when the kernel has 64 points or more, instead of
+  the direct sum of `scipy.ndimage.convolve`. The edges are treated as before
+  (`mode="nearest"`). For a 4200 K giant with `vmac = 5`, dynamical mu-spacing
+  (30 rays) and 21 segments of 16 Å, a synthesis went from 40 s to 5 s; the
+  saving grows with vmac and the number of rays. Syntheses with `vmac = 0` and
+  `vsini = 0` do not change. Suggested by Henrik Jönsson (#72).
+
+## v1.3.0 - 2026-12-09
 
 PySME 1.3 is the last release series that supports Python 3.10.
 
@@ -21,10 +154,11 @@ PySME 1.3 is the last release series that supports Python 3.10.
 
 ### Opt-in features (off by default)
 
-These change results or add calculations, so they are off by default and the
-default behaviour of this version does not change. The dynamical mu-spacing and
-the safer NLTE interpolation are meant to become defaults in the next major
-version; for the spherical transfer on optical depth this is not decided.
+These change results or add calculations. They are off by default, so the
+default results do not change. Dynamical mu-spacing and safe NLTE interpolation
+are planned as defaults in a later version, and the release notes of that
+version will say so. For spherical RT on optical depth and coherent
+continuum scattering, no default is decided.
 
 | Feature | Switch |
 | --- | --- |
@@ -147,11 +281,10 @@ version; for the spherical transfer on optical depth this is not decided.
 - Deprecated `h_stark_convolution`; it has no effect, since SMElib v6.13.22
   convolves the Stark profiles of all hydrogen lines computed with HLINOP.
   Setting it to `"convolution"` logs a warning.
-- `sme.abund["X"]` and `sme["abund X"]`, reading and writing, are to be retired
-  in favor of `sme.abund.A`, `.xh` and `.xm` (or `.pattern`): they read A(X)
-  including [M/H] but write the value without it. From PySME 1.4.0 they will
-  emit a `FutureWarning`, and they will not become errors before 1.6.0. Fit
-  parameter names such as `"abund Ca"` stay.
+- `sme.abund["X"]` and `sme["abund X"]`, reading and writing, will be retired in
+  a future version in favor of `sme.abund.A`, `.xh` and `.xm` (or `.pattern`):
+  they read A(X) including [M/H] but write the value without it. Fit parameter
+  names such as `"abund Ca"` stay.
 - Deprecated `continuum_scattering_source` in favor of
   `continuum_scattering_mode`, and deprecated continuum-scattering mode `1` in
   favor of mode `2`.
@@ -167,10 +300,10 @@ version; for the spherical transfer on optical depth this is not decided.
   because they use `sme.abund`. An atmosphere embedded in a file saved earlier
   keeps the old values; an atmosphere from a grid is recomputed at the next
   synthesis. Reported by Jess Kocher.
-- Central depths of hydrogen lines (the `central_depth` column used by the
-  `cdr` line selection) were wrong, for example 0.92 instead of 0.63 for H beta
-  in a 4500 K giant; fixed in SMElib 6.13.25. With the default `almax` line
-  selection the spectra are unchanged.
+- SMElib reported wrong central depths for hydrogen lines, for example 0.92
+  instead of 0.63 for H beta in a 4500 K giant; fixed in SMElib 6.13.25. Spectra
+  are unchanged: the default `almax` line selection does not use central
+  depths, and the `cdr` selection sets the depth of H I lines to 1.
 - `solve(..., derived_param=...)` with an abundance key: a derived He abundance
   was shifted by `-monh` (at `monh = -2`, requesting `A(He) = 10.93` gave
   12.93), so results with a derived He and nonzero `monh` were wrong. The log
@@ -239,8 +372,8 @@ version; for the spherical transfer on optical depth this is not decided.
   the grid were extrapolated. Results at interior points with both bracketing
   nodes cached are unchanged by this fix. Added regression tests.
 - New option `sme.nlte.safe_interpolation`, off by default so that results do not
-  change (the interpolation is then as in 1.3.0rc4); it is meant to become the
-  default in the next major version. With `sme.nlte.safe_interpolation = True`:
+  change. It is planned as the default in a later version. With
+  `sme.nlte.safe_interpolation = True`:
     - Departure coefficients are not extrapolated in `teff`, `logg`, `monh` or
       the relative abundance. Outside the grid of an element, that element is
       computed in LTE with a warning, and `sme.nlte.strict = True` raises an

@@ -427,7 +427,8 @@ def write_as_idl(sme):
             "source": str(sme.atmo.source),
             "depth": str(sme.atmo.depth),
             "interp": str(sme.atmo.interp),
-            "geom": str(sme.atmo.geom),
+            # "" lets IDL SME choose, like None here
+            "geom": str(sme.atmo.geom or ""),
         },
     }
 
