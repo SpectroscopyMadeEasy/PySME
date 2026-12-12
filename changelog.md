@@ -291,6 +291,7 @@ continuum scattering, no default is decided.
 
 ### Fixed
 
+- Instrumental broadening: the Gaussian/sinc width is now taken from the log step of the broadening grid, so the profile has FWHM = lambda/ipres everywhere in the segment (it was narrower, by about half the segment's ln-range, and depended on the padding). `tablebroad` now reads `ip_x` in Angstrom (as documented) on the model pixel scale, no longer mirrors asymmetric profiles, and no longer fails outside the table.
 - The abundances of atmospheres taken from a grid (`sme.atmo.abund`) counted
   [M/H] twice, since the grids store the composition of each model with [M/H]
   already applied: at [M/H] = -1, A(Fe) of a MARCS model read 5.45 instead of

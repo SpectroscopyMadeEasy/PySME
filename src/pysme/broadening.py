@@ -2,7 +2,7 @@
 import logging
 
 import numpy as np
-from scipy.interpolate import interp1d
+from scipy.interpolate import CubicSpline
 from scipy.ndimage import convolve
 
 logger = logging.getLogger(__name__)
@@ -44,9 +44,20 @@ def apply_broadening(ipres, x_seg, y_seg, type="gauss", sme=None):
     if sme is None and type in ["table", None]:
         raise AttributeError(f"SME structure needs to be passed when using type={type}")
 
-    # Using the log-linear wavelength grid requires using the first point
-    # for specifying the width of the instrumental profile
-    hwhm = 0.5 * x_seg[0] / ipres if ipres > 0 else 0
+    # Width of the instrumental profile (Dec 2026). gaussbroad and sincbroad
+    # convert hwhm to pixels with the mean step dwx of x_seg. x_seg is uniform
+    # in log(lambda) with relative step rx, so a profile of FWHM lambda/ipres
+    # spans 1/(ipres*rx) pixels everywhere in the segment, which needs
+    # hwhm = 0.5*dwx/(ipres*rx). The previous 0.5*x_seg[0]/ipres made the
+    # profile narrower by about L/2, L = ln(x_seg[-1]/x_seg[0]), and the width
+    # changed with the padding. Same as IDL sme_func.
+    if ipres > 0:
+        nx = len(x_seg)
+        dwx = (x_seg[-1] - x_seg[0]) / (nx - 1)
+        rx = np.expm1(np.log(x_seg[-1] / x_seg[0]) / (nx - 1))
+        hwhm = 0.5 * dwx / (ipres * rx)
+    else:
+        hwhm = 0
 
     if type is None:
         type = sme.iptype
@@ -100,20 +111,39 @@ def tablebroad(w, s, xip, yip):
             Python version
     """
 
-    # Define sizes
-    dsdh = np.abs(np.min(np.diff(xip)))
-    nip = 2 * int(15 / dsdh) + 1  ## profile points
+    # Dec 2026: the profile is sampled at the model pixels. xip is the offset
+    # in Angstrom from the profile centre (SME manual: "relative wavelength"),
+    # converted to pixels with the mean step of w (w is uniform in log lambda,
+    # so this is the step near the middle of the segment); same as IDL
+    # tablebroad. Before, w was not used (the table step was taken as one
+    # model pixel), the cubic interpolation failed outside the table, and the
+    # kernel was reversed before scipy's convolve (which flips it itself), so
+    # asymmetric profiles were mirrored. Outside the table the profile is zero.
+    w = np.asarray(w, dtype=float)
+    s = np.asarray(s, dtype=float)
+    xip = np.asarray(xip, dtype=float).ravel()
+    yip = np.asarray(yip, dtype=float).ravel()
+    ns = s.size
+    if ns < 2 or xip.size < 2:
+        return s
+    dw = (w[-1] - w[0]) / (ns - 1)  # mean model step [A]
+    nhalf = int(np.floor(max(abs(xip[0]), abs(xip[-1])) / dw))
+    nhalf = min(nhalf, ns - 1)  # no wider than the segment
+    if nhalf < 1:
+        return s  # profile within one pixel
 
     # Generate instrumental profile on model pixel scale.
-    x = (
-        np.arange(nip, dtype=float) - (nip - 1) / 2
-    ) * dsdh  # offset in Hamilton pixels
-    ip = interp1d(xip, yip, kind="cubic")(x)
-    # ip = bezier_interp(xip, yip, x)  # spline onto new scale
-    ip = ip[::-1]  # reverse for convolution
+    x = (np.arange(2 * nhalf + 1) - nhalf) * dw  # offsets of model pixels [A]
+    ip = np.zeros_like(x)
+    inside = (x >= xip[0]) & (x <= xip[-1])
+    if not np.any(inside):
+        return s
+    ip[inside] = CubicSpline(xip, yip, bc_type="natural")(x[inside])
+    if np.sum(ip) <= 0:
+        return s
     ip = ip / np.sum(ip)  # ensure unit area
 
-    # Pad spectrum ends to minimize impact of Fourier ringing.
+    # Convolve; the ends are extended with the edge values.
     sout = convolve(s, ip, mode="nearest")
 
     return sout  # return convolved spectrum
