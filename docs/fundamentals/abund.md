@@ -77,11 +77,13 @@ Final Abund ca         6.6000 +- ...
       Ca used in synthesis: A = 5.6000, [Ca/M] = +0.2900
 ```
 
-After the fit, read the result from `sme.abund`:
+After the fit, `sme.fitresults.abundances` gives A(X) of every fitted or derived
+abundance (new in PySME 1.4.0), and `sme.abund` holds the same values:
 
 ```py
-sme.abund.A["Ca"]
-sme.abund.xm["Ca"]
+sme.fitresults.abundances   # {"Ca": 5.60}
+sme.abund.A["Ca"]           # 5.60
+sme.abund.xm["Ca"]          # 0.29
 ```
 
 If `monh` is fitted at the same time, the quoted uncertainty belongs to the
@@ -90,7 +92,8 @@ reported value, not to A(X). Functions given as
 
 ## Older forms
 
-`sme.abund["X"]` and `sme["abund X"]` will be retired in a future version. They
+`sme.abund["X"]` and `sme["abund X"]` are deprecated since PySME 1.4.0: using
+them gives a `FutureWarning`, and they will be removed, not before 1.6.0. They
 read the abundance including `monh`, but write the value without it, so assigning
 what you just read changes the abundance by `monh`. Fit parameter names such as
 `"abund Ca"` stay.
@@ -98,7 +101,12 @@ what you just read changes the abundance by `monh`. Fit parameter names such as
 | Older form | Replace by |
 | --- | --- |
 | reading `sme.abund["X"]` or `sme["abund X"]` | `sme.abund.A["X"]` |
-| `sme.abund["X"] = v` or `sme["abund X"] = v` | `sme.abund.A["X"] = v` if `v` is the abundance to be used; `sme.abund.pattern["X"] = v` keeps the old effect |
+| `sme.abund["X"] = v` or `sme["abund X"] = v` | `sme.abund.A["X"] = v` if `v` is the abundance to be used; `sme.abund.pattern["X"] = v` to set the value without `monh` |
+
+`A` and `pattern` are always on the H=12 scale. The reading forms above, and
+`sme.abund["X"] = v`, use the format in `sme.abund.type` instead. That is also
+H=12 for a structure created in PySME, but `"sme"` for one read from an IDL SME
+file, where `sme.abund.get_element("X")` gives what the older forms read.
 
 ## Pattern and reference
 

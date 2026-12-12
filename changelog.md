@@ -1,5 +1,54 @@
 # Changelog
 
+## v1.4.0 - unreleased
+
+Fit values and synthesized spectra are the same as in 1.3.2, except where a fix
+below says otherwise.
+
+### Added
+
+- `sme.fitresults.abundances` gives A(X), the abundance used in synthesis, of
+  every fitted or derived abundance. `sme.fitresults.values` is unchanged: for
+  `"abund X"` it does not include [M/H].
+
+### Changed
+
+- The default of `sme.atmo.geom` is now `None`: the geometry is chosen from the
+  models used in the interpolation, spherical if all of them are spherical and
+  plane-parallel otherwise (#44). Where the old default, `"PP"`, worked, the
+  interpolated atmosphere is the same in our tests with `marcs2012.sav` and
+  `marcs2014.sav`. With `marcs2014.sav`, giants that gave an error are now
+  computed in spherical geometry. Set `sme.atmo.geom = "PP"` for the old
+  behaviour. Structures loaded from a file keep the geometry saved in them.
+  PySME 1.3 reads a structure saved with `None` as `"PP"`. With
+  `mu_dynamic = True`, set `geom = "SPH"`: with the automatic choice, a fit of
+  log g can stop where the grid changes from spherical to plane-parallel.
+
+### Deprecated
+
+- Reading `sme.abund["X"]` or `sme["abund X"]`, and setting `sme["abund X"]`, now
+  give a `FutureWarning`, as setting `sme.abund["X"]` already did. These forms
+  read the abundance with [M/H] but set it without. Use `sme.abund.A["X"]`, or
+  `sme.abund.pattern["X"]` for the value without [M/H]. Both are on the H=12
+  scale, while the old forms follow `sme.abund.type`, which differs for
+  structures read from IDL SME files. The old forms will be removed, not before
+  1.6.0. The fit parameter names `"abund X"` stay.
+
+### Fixed
+
+- With `sme.atmo.geom = None`, the first interpolation replaced `None` by the
+  geometry it had chosen, so later ones were restricted to it. A dwarf computed
+  after a giant used spherical models extrapolated from giants; a giant after a
+  dwarf, or a second synthesis near the boundary, gave an error.
+- After `solve`, `sme.atmo` could be left as the atmosphere of the last step of
+  the Jacobian, slightly off the returned parameters (13 K in a test). It is now
+  the atmosphere of the returned spectrum. Fit results were not affected.
+
+### Internal
+
+- All reading, writing and converting of abundances in the solver is in one place,
+  to avoid errors like the NLTE bounds bug fixed in 1.3.1.
+
 ## v1.3.2 - 2026-12-11
 
 Bug-fix release. Results change only in the cases below.
