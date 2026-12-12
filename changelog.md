@@ -10,6 +10,10 @@ below says otherwise.
 - `sme.fitresults.abundances` gives A(X), the abundance used in synthesis, of
   every fitted or derived abundance. `sme.fitresults.values` is unchanged: for
   `"abund X"` it does not include [M/H].
+- A compact storage format for NLTE departure coefficient grids, with the
+  converter `python -m pysme.nlte_compact SOURCE TARGET [--verify]`. PySME
+  reads original and compact grids. Only the grids of version 1.10 of the file
+  format (`nlte_*_pysme.grd`) can be converted, not the older `marcs2012_*.grd`.
 
 ### Changed
 
@@ -23,6 +27,15 @@ below says otherwise.
   PySME 1.3 reads a structure saved with `None` as `"PP"`. With
   `mu_dynamic = True`, set `geom = "SPH"`: with the automatic choice, a fit of
   log g can stop where the grid changes from spherical to plane-parallel.
+- The default download links of the NLTE grids of 17 elements point to compact
+  versions of the grids (4.7 GB in total instead of 95 GB), with the original
+  grids as a fallback. The departure coefficients of the compact grids differ
+  from the originals by at most 6.5e-8 (relative).
+- Where the first download addresses of a data file are copies of one file (the
+  same `md5`), PySME tests their speed and downloads from the fastest one. The
+  wait for each server is limited to about 3 s, and there is no test without
+  network access. `data.preferred_mirror` in the configuration file chooses a server
+  instead.
 
 ### Deprecated
 
@@ -43,6 +56,13 @@ below says otherwise.
 - After `solve`, `sme.atmo` could be left as the atmosphere of the last step of
   the Jacobian, slightly off the returned parameters (13 K in a test). It is now
   the atmosphere of the returned spectrum. Fit results were not affected.
+- String records of 10000 bytes or more in NLTE grid files were silently
+  truncated when read (the type name `S<size>` was cut to five characters).
+- Setting a different grid file for an NLTE element with `sme.nlte.set_nlte` kept
+  using the grid read from the old file.
+- An NLTE grid whose first grid node has no record could not be read. The size of
+  a record is now taken from the header of a compact grid, and from the first
+  node that has a record in the original format.
 
 ### Internal
 
