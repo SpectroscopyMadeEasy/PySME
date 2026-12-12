@@ -26,7 +26,7 @@ def check_spherical_workflow(sme, monkeypatch):
     return result, emission
 
 
-def test_spherical_public_workflow(sme_2segments, monkeypatch):
+def test_spherical_public_workflow(sme_2segments, monkeypatch, linked_cfld):
     sme=sme_2segments
     sme.teff=4000; sme.logg=1; sme.vmic=2
     sme.atmo.source='marcs2012s_t2.0.sav'; sme.atmo.geom='SPH'

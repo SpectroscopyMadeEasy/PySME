@@ -10,12 +10,8 @@ import pytest
 spec=importlib.util.spec_from_file_location('cfld_api',Path(__file__).resolve().parents[1]/'src/pysme/line_depression.py')
 api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
 @pytest.fixture
-def native():
-    path=os.environ.get('CFLD_LIBRARY')
-    if not path:
-        from pysme.sme_synth import ensure_smelib_ready
-        path = ensure_smelib_ready().__file__
-    return api.NativeLineDepression(path)
+def native(cfld_library):
+    return api.NativeLineDepression(cfld_library)
 
 @pytest.mark.parametrize('tangent',[False,True])
 def test_closure(native,tangent):

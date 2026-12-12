@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import ctypes
+import os
 from importlib.util import find_spec
 from os.path import dirname, join
 from pathlib import Path
@@ -43,6 +45,41 @@ skipif_smelib = pytest.mark.skipif(
 def require_smelib():
     if not smelib_available():
         pytest.skip("SMElib not available locally")
+
+
+def _require_cfld(path):
+    """Skip if the library has no optional CFLD functions; fail if CFLD_REQUIRED=1
+
+    CFLD_REQUIRED=1 is set in the CI jobs that build SMElib with the extension, so
+    that a missing extension there cannot silently turn the tests into skips.
+    """
+    library = ctypes.CDLL(str(path))
+    if all(hasattr(library, name) for name in ("SMEPhysicalCFLDPath", "SMEPhysicalCFLD")):
+        return
+    message = f"{path} lacks the optional physical CFLD extension"
+    if os.environ.get("CFLD_REQUIRED") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
+
+
+@pytest.fixture
+def linked_cfld(require_smelib):
+    """The linked SMElib library, if it has the optional CFLD functions"""
+    from pysme.sme_synth import ensure_smelib_ready
+
+    path = ensure_smelib_ready().__file__
+    _require_cfld(path)
+    return path
+
+
+@pytest.fixture
+def cfld_library(linked_cfld):
+    """Library for the native CFLD tests: CFLD_LIBRARY if set, else the linked one"""
+    path = os.environ.get("CFLD_LIBRARY")
+    if path:
+        _require_cfld(path)
+        return path
+    return linked_cfld
 
 
 @pytest.fixture
