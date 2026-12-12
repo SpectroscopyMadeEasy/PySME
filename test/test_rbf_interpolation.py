@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tests for RBF atmosphere-grid interpolation (RbfGrid, interpolate_RBF)."""
+import os
 import warnings
 
 import numpy as np
@@ -657,3 +658,78 @@ def test_rbf_interpolation_matches_real_grid_pp(lfs_atmo):
     lo_si, hi_si = sorted((si_lo, si_up))
     si_margin = max(0.1 * (hi_si - lo_si), 0.05)
     assert lo_si - si_margin <= si_between <= hi_si + si_margin
+
+
+# TAU (corner models) vs RBF on marcs2014, cool to hot in each geometry; all
+# points are off-grid on every axis and inside complete grid cells. The
+# largest differences measured (Dec 2026) were 0.26% in T and 0.025 dex in
+# log Pe (log tau range of both models, within -4..1), and 0.0077 in the
+# normalized flux at 6550-6574 A (Teff 7400, PP). The thresholds are about
+# twice that.
+TAU_RBF_MAX_REL_TEMP = 0.005
+TAU_RBF_MAX_LOG_PE = 0.05
+TAU_RBF_MAX_FLUX = 0.015
+_K_BOLTZMANN = 1.380649e-16  # erg/K
+
+
+def _temp_and_log_pe(atmo, log_tau):
+    atmo_log_tau = np.log10(atmo.tau)
+    temp = np.interp(log_tau, atmo_log_tau, atmo.temp)
+    log_pe = np.log10(atmo.xne * _K_BOLTZMANN * atmo.temp)
+    return temp, np.interp(log_tau, atmo_log_tau, log_pe)
+
+
+def _synthesize_marcs2014(geom, point, interp):
+    from pysme.linelist.vald import ValdFile
+    from pysme.sme import SME_Structure
+    from pysme.synthesize import synthesize_spectrum
+
+    sme = SME_Structure()
+    sme.teff, sme.logg, monh = point
+    sme.vmic, sme.vmac, sme.vsini = 1, 1, 1
+    sme.abund = Abund(monh=monh, pattern="asplund2009")
+    sme.linelist = ValdFile(os.path.join(os.path.dirname(__file__), "testcase1.lin"))
+    sme.atmo.source = "marcs2014.sav"
+    sme.atmo.method = "grid"
+    sme.atmo.geom = geom
+    sme.atmo.depth = "RHOX"
+    sme.atmo.interp = interp
+    sme.wran = [[6550, 6574]]
+    sme.vrad_flag = "none"
+    sme.cscale_flag = "none"
+    return np.asarray(synthesize_spectrum(sme).synth[0])
+
+
+@skipif_lfs
+@pytest.mark.parametrize(
+    "geom, point",
+    [
+        ("SPH", (4400.0, 2.2, -0.6)),
+        ("SPH", (5400.0, 2.7, -0.4)),
+        ("SPH", (6400.0, 3.2, -0.1)),
+        ("PP", (5777.0, 4.44, 0.1)),
+        ("PP", (6600.0, 4.3, -0.1)),
+        ("PP", (7400.0, 4.3, -0.1)),
+    ],
+    ids=lambda v: v if isinstance(v, str) else f"{v[0]:.0f}",
+)
+def test_rbf_matches_tau_interpolation(require_smelib, lfs_atmo, geom, point):
+    atmos = [
+        AtmosphereInterpolator(
+            interp=interp, geom=geom, depth="RHOX", lfs_atmo=lfs_atmo
+        ).interp_atmo_grid("marcs2014.sav", *point)
+        for interp in ("TAU", "RBF")
+    ]
+    lo = max(-4.0, *(np.log10(atmo.tau).min() for atmo in atmos))
+    hi = min(1.0, *(np.log10(atmo.tau).max() for atmo in atmos))
+    log_tau = np.linspace(lo, hi, 51)
+    (temp_tau, pe_tau), (temp_rbf, pe_rbf) = (
+        _temp_and_log_pe(atmo, log_tau) for atmo in atmos
+    )
+
+    assert np.max(np.abs(temp_rbf / temp_tau - 1)) < TAU_RBF_MAX_REL_TEMP
+    assert np.max(np.abs(pe_rbf - pe_tau)) < TAU_RBF_MAX_LOG_PE
+
+    flux_tau = _synthesize_marcs2014(geom, point, "TAU")
+    flux_rbf = _synthesize_marcs2014(geom, point, "RBF")
+    assert np.max(np.abs(flux_rbf - flux_tau)) < TAU_RBF_MAX_FLUX
