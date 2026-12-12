@@ -62,7 +62,7 @@ state at each iteration.
 from pysme.abund import Abund
 from pysme.solve import solve
 
-solar_mg = Abund.solar()["Mg"]
+solar_mg = Abund.solar().A["Mg"]
 
 # Target relation: [Mg/Fe] = +0.20  ->  A(Mg) = A_sun(Mg) + [M/H] + 0.20
 derived = {

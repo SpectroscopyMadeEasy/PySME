@@ -16,6 +16,19 @@ from .persistence import IPersist
 logger = logging.getLogger(__name__)
 
 
+_RETIRED = "is deprecated since PySME 1.4.0 and will be removed, not before 1.6.0."
+_USE_FOR_READING = (
+    'Use sme.abund.A["X"], the abundance used in synthesis on the H=12 scale. '
+    '(sme.abund.get_element("X") gives the old value, in the format of sme.abund.type.)'
+)
+
+
+def _warn_old_form(form, replacement):
+    """Warn about sme.abund["X"] and sme["abund X"]; call from the method they reach."""
+    # stacklevel 3 points at the code that used the old form
+    warnings.warn(f"{form} {_RETIRED} {replacement}", FutureWarning, stacklevel=3)
+
+
 class _AbundanceView(MutableMapping):
     def __init__(self, abund, kind):
         self.abund = abund
@@ -506,15 +519,16 @@ class Abund(IPersist):
         return self.totype(pattern, type, raw=raw, copy=False)
 
     def __getitem__(self, elem):
-        return self.get_element(elem)
+        value = self.get_element(elem)  # an unknown element raises without a warning
+        _warn_old_form('Reading sme.abund["X"]', _USE_FOR_READING)
+        return value
 
     def __setitem__(self, elem, abund):
-        warnings.warn(
-            'Direct abundance assignment via sme.abund["X"] is ambiguous and kept for '
-            'backward compatibility. Use sme.abund.A["X"] to set the abundance used in '
-            'synthesis, or sme.abund.pattern["X"] to set the internal SME pattern.',
-            FutureWarning,
-            stacklevel=2,
+        _warn_old_form(
+            'Direct abundance assignment via sme.abund["X"]',
+            'It sets the pattern, without [M/H], in the format of sme.abund.type. Use '
+            'sme.abund.A["X"] to set the abundance used in synthesis, or '
+            'sme.abund.pattern["X"] to set the pattern; both are on the H=12 scale.',
         )
         self.update_pattern({elem: abund})
 
