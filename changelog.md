@@ -291,6 +291,7 @@ continuum scattering, no default is decided.
 
 ### Fixed
 
+- Atmosphere interpolation keeps the top layer of every model (`itop=0` in `interpolate_corner_models`, as in IDL SME; `interp_atmo_pair` still trims tiny top steps). MARCS models now have 56 layers instead of 55. NLTE departure coefficients are held at the end values beyond a grid model's depth range instead of being extrapolated with a cubic.
 - The abundances of atmospheres taken from a grid (`sme.atmo.abund`) counted
   [M/H] twice, since the grids store the composition of each model with [M/H]
   already applied: at [M/H] = -1, A(Fe) of a MARCS model read 5.45 instead of

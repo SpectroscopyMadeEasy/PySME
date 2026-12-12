@@ -833,7 +833,7 @@ class AtmosphereInterpolator:
         return icor
 
     def interpolate_corner_models(
-        self, teff, logg, monh, icor, atmo_grid, interp="RHOX", itop=1
+        self, teff, logg, monh, icor, atmo_grid, interp="RHOX", itop=0
     ):
         """
         Interpolate over the 8 corner models in the cube around the stellar parameters
@@ -852,6 +852,10 @@ class AtmosphereInterpolator:
         cause wild oscillations in splines fitted to facilitate interpolation
         onto a common depth scale. To circumvent this problem, we ignore the
         top point in the atmosphere by setting itop=1.
+        Dec 2026: default itop=0, as in IDL. interp_atmo_pair drops top
+        layers itself while the step in the interpolation variable is <= 1 %,
+        which covers the Kurucz case; itop=1 lost the top layer of every
+        model, also for MARCS (56 -> 55 layers).
 
         Parameters
         ----------
@@ -868,7 +872,7 @@ class AtmosphereInterpolator:
         interp : str, optional
             interpolation axis, by default "RHOX"
         itop : int, optional
-            index of the topmost point in the RHOX scale, by default 1
+            index of the topmost point to use, by default 0 (all points)
 
         Returns
         -------
