@@ -452,6 +452,12 @@ def _mixed_geometry_grid(drop=()):
         ((4500.0, 3.0, 0.0), "SPH"),  # on a spherical grid point
         ((4600.0, 3.2, -0.25), "PP"),  # cell has both geometries
         ((4600.0, 3.7, -0.25), "PP"),  # all cell models plane-parallel
+        # Outside the grid the edge models decide, as in the corner method
+        ((4400.0, 2.7, -0.25), "SPH"),  # below the Teff range
+        ((4600.0, 2.7, 0.2), "SPH"),  # above the [M/H] range
+        ((4600.0, 2.3, -0.25), "SPH"),  # below the logg range
+        ((4600.0, 4.3, -0.25), "PP"),  # above the logg range
+        ((4400.0, 3.2, -0.25), "PP"),  # below the Teff range, mixed edge
     ],
 )
 def test_rbf_automatic_geometry_follows_cell_models(point, geom):
@@ -504,12 +510,53 @@ def test_rbf_automatic_geometry_does_not_extrapolate_spherical_models(caplog):
     assert atmo.geom == "PP"
     assert not any("outside grid range" in r.getMessage() for r in caplog.records)
 
+    # Also when the query is outside the grid on another axis
+    assert interpolator.interp_atmo_grid(grid, 4400.0, 3.2, -0.25).geom == "PP"
+
+
+def test_rbf_automatic_geometry_extrapolates_from_last_two_grid_values():
+    # Above the [M/H] range the corner method extrapolates from [M/H] -0.5
+    # and 0.0; one of those models is plane-parallel
+    grid = _mixed_geometry_grid()
+    pp = (grid["logg"] == 3.0) & (grid["monh"] == -0.5) & (grid["teff"] == 4500.0)
+    grid["radius"][pp] = 1
+    grid["height"][pp] = 0.0
+    point = (4600.0, 2.7, 0.2)
+
+    rbf = AtmosphereInterpolator(interp="RBF", geom=None)
+    corner = AtmosphereInterpolator(interp="TAU", geom=None)
+
+    assert rbf.interp_atmo_grid(grid, *point).geom == "PP"
+    assert corner.interp_atmo_grid(grid, *point).geom == "PP"
+
+
+def test_rbf_automatic_geometry_in_a_hole_follows_fit_models():
+    # No model at the corners of the cell around the query; all models of
+    # the grid, and so of the fit, are spherical
+    grid = _make_synthetic_grid(
+        "hole_grid", [4500.0, 4700.0, 4900.0, 5100.0], [2.0, 2.5, 3.0, 3.5],
+        [-0.5, 0.0], temp_value=4600.0, ndep=4, geom="SPH",
+    )
+    hole = np.isin(grid["teff"], [4700.0, 4900.0]) & np.isin(grid["logg"], [2.5, 3.0])
+    grid = grid[~hole]
+    interpolator = AtmosphereInterpolator(interp="RBF", geom=None)
+
+    atmo = interpolator.interp_atmo_grid(grid, 4800.0, 2.7, -0.25)
+
+    assert atmo.geom == "SPH"
+    assert atmo.radius > 1
+
 
 @skipif_lfs
 @pytest.mark.parametrize(
     "point, geom",
-    [((4550.0, 2.9, -0.1), "SPH"), ((5550.0, 3.7, -0.1), "PP")],
-    ids=["giant", "boundary"],
+    [
+        ((4550.0, 2.9, -0.1), "SPH"),
+        ((5550.0, 3.7, -0.1), "PP"),
+        ((2400.0, 1.0, 0.0), "SPH"),
+        ((4000.0, 1.5, 1.2), "SPH"),
+    ],
+    ids=["giant", "boundary", "giant_below_teff", "giant_above_monh"],
 )
 def test_rbf_automatic_geometry_matches_corner_method(lfs_atmo, point, geom):
     grid = SavFile(lfs_atmo.get("marcs2014.sav"), source="marcs2014.sav", lfs=lfs_atmo)

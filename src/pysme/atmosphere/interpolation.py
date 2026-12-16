@@ -185,12 +185,13 @@ class RbfGrid:
         """
         return np.round(np.asarray(points, dtype=float) * self.axis_scales, 3)
 
-    def missing_cell_corners(self, point):
+    def missing_cell_corners(self, point, edge_pair=False):
         """
         Find the grid cell around a point (in _AXES order) and its corners that
         are missing from the grid. Per axis the cell spans the grid values just
         below and above the point, or the one value it is on; outside the grid
-        it is the edge value.
+        it is the edge value, or with edge_pair the last two values, from which
+        the corner method extrapolates.
 
         Returns
         -------
@@ -203,6 +204,13 @@ class RbfGrid:
         """
         cell = []
         for value, values in zip(self.to_scaled(point), self.scaled_axis_values):
+            n = len(values)
+            if edge_pair and n > 1 and value < values[0]:
+                cell.append((0, 1))
+                continue
+            if edge_pair and n > 1 and value > values[-1]:
+                cell.append((n - 2, n - 1))
+                continue
             value = min(max(value, values[0]), values[-1])
             i = int(np.searchsorted(values, value))  # first i with values[i] >= value
             cell.append((i,) if values[i] == value else (i - 1, i))
@@ -214,10 +222,11 @@ class RbfGrid:
     def cell_models(self, point):
         """
         sav_grid rows of the models at the corners of the grid cell around a
-        point (in _AXES order), see missing_cell_corners. Missing corners are
-        left out.
+        point (in _AXES order), see missing_cell_corners. Outside the grid the
+        cell is the last two values, as in the corner method. Missing corners
+        are left out.
         """
-        cell, _, _ = self.missing_cell_corners(point)
+        cell, _, _ = self.missing_cell_corners(point, edge_pair=True)
         points = [
             self.grid_point_at[corner]
             for corner in itertools.product(*cell)
@@ -231,6 +240,11 @@ class RbfGrid:
             values[0] <= value <= values[-1]
             for value, values in zip(self.to_scaled(point), self.scaled_axis_values)
         )
+
+    def clamp(self, point):
+        """Move a point (in _AXES order) onto the grid range on every axis."""
+        lower, upper = np.transpose(self.bounds)
+        return tuple(np.clip(np.asarray(point, dtype=float), lower, upper))
 
     def report_incomplete_cell(self, point):
         """
@@ -662,9 +676,11 @@ class AtmosphereInterpolator:
         For RBF the models of the grid cell around the query decide, as in the
         corner method. If all of them are spherical, only spherical models are
         used, so the rule holds for every model of the fit. Missing models are
-        ignored. The query must also be inside the range of the spherical
-        models, so a spherical result is never extrapolated where the full
-        grid covers the query.
+        ignored; if the whole cell is missing, the models of the fit decide.
+        Outside the grid the cell is the last two grid values, from which the
+        corner method extrapolates. On every axis where the full grid covers
+        the query, the spherical models must cover it too, so they are never
+        extrapolated where the full grid would interpolate.
 
         Returns
         -------
@@ -674,14 +690,9 @@ class AtmosphereInterpolator:
         point = full.query_vector(teff=teff, logg=logg, monh=monh)
         rows = full.cell_models(point)
         if len(rows) == 0:
-            logger.info(
-                "RBF interpolation: no grid model around %s; using plane-parallel "
-                "geometry.",
-                full.describe_point(point),
-            )
-            return "PP"
+            rows = full.grid_rows[full.neighbor_indices(point)]
         if np.all(np.asarray(full.sav_grid["radius"])[rows] > 1):
-            if self.rbf_grid("SPH").contains(point):
+            if self.rbf_grid("SPH").contains(full.clamp(point)):
                 return "SPH"
         return "PP"
 

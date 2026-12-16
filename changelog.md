@@ -30,9 +30,11 @@ below says otherwise.
   are rejected.
 - With `sme.atmo.geom = None`, RBF chooses the geometry from the grid models
   around the query, the same models the corner method uses (#44). If all of
-  them are spherical and the query is within the range of the spherical models,
-  it interpolates the spherical models only, with height and radius; otherwise
-  all models in plane-parallel geometry.
+  them are spherical, and the spherical models cover the query wherever the
+  full grid does, it interpolates the spherical models only, with height and
+  radius; otherwise all models in plane-parallel geometry. Outside the grid
+  the models the corner method extrapolates from decide, and in a hole without
+  any of them the models of the fit.
 
 ### Changed
 
