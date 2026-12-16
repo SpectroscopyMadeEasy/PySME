@@ -1064,9 +1064,10 @@ class SME_DLL:
 
         Parameters
         ----------
-        bmat : array of size (2, ndepth)
-            departure coefficient matrix
-        lineindex : float
+        bmat : array of size (ndepth, 2)
+            departure coefficients, the lower level in column 0 and the
+            upper level in column 1
+        lineindex : int
             index of the line in the linelist
         """
         bmat = np.atleast_2d(bmat)
@@ -1083,7 +1084,9 @@ class SME_DLL:
         Returns
         -------
         bmat : array of size (2, nrhox)
-            departure coefficients for the given line index
+            departure coefficients for the given line index, the lower level
+            in row 0 and the upper level in row 1 (the transpose of the
+            input of InputDepartureCoefficients)
         """
         return _smelib.GetDepartureCoefficients(line)
 

@@ -1432,14 +1432,21 @@ static PyObject *smelib_GetDepartureCoefficients(PyObject *self, PyObject *args)
     int nrhox, linenumber;
 
     PyArrayObject *bmatrix_arr;
+    PyArrayObject *transposed;
+    PyObject *output;
     double *bmatrix_data;
 
     if (!PyArg_ParseTuple(args, "i", &linenumber))
         return NULL;
 
+    // SMElib writes the lower and upper b of one depth after each other
+    // (the IDL layout dblarr(2, nrhox)), which in C order is (nrhox, 2),
+    // the same layout InputDepartureCoefficients expects.
     nrhox = GetNRHOX();
-    npy_intp dims[2] = {2, nrhox};
+    npy_intp dims[2] = {nrhox, 2};
     bmatrix_arr = (PyArrayObject *)PyArray_SimpleNew(2, dims, NPY_DOUBLE);
+    if (bmatrix_arr == NULL)
+        return NULL;
     bmatrix_data = (double *)PyArray_DATA(bmatrix_arr);
 
     args_c[0] = bmatrix_data;
@@ -1454,7 +1461,14 @@ static PyObject *smelib_GetDepartureCoefficients(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    return (PyObject *)bmatrix_arr;
+    // Return the documented shape (2, nrhox): row 0 lower, row 1 upper level.
+    transposed = (PyArrayObject *)PyArray_Transpose(bmatrix_arr, NULL);
+    Py_DecRef((PyObject *)bmatrix_arr);
+    if (transposed == NULL)
+        return NULL;
+    output = PyArray_NewCopy(transposed, NPY_CORDER);
+    Py_DecRef((PyObject *)transposed);
+    return output;
 }
 
 static char smelib_ResetDepartureCoefficients_docstring[] = "Reset to LTE";

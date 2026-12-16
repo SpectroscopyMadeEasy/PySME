@@ -72,6 +72,14 @@ below says otherwise.
 - An NLTE grid whose first grid node has no record could not be read. The size of
   a record is now taken from the header of a compact grid, and from the first
   node that has a record in the original format.
+- `SME_DLL.GetDepartureCoefficients` returned the departure coefficients in the
+  wrong order: SMElib gives the lower and upper value of each depth after each
+  other, and the Python extension read them as rows of length `nrhox`, so that
+  almost every value was in the wrong place (142 of 144 in a test with 72
+  depths). Only reading the coefficients back was affected; PySME does not use
+  this function itself, and synthesis, which uses the coefficients as input with
+  `InputDepartureCoefficients`, was not affected. The docstring of
+  `InputDepartureCoefficients` now gives its shape, `(nrhox, 2)`, correctly.
 
 ### Internal
 

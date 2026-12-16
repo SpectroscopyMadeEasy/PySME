@@ -94,6 +94,36 @@ def abund():
     return Abund(monh=0, pattern="Asplund2009")
 
 
+def test_departure_coefficient_readback(libsme, linelist, teff, grav, vturb, atmo):
+    """GetDepartureCoefficients returns, as (2, nrhox), what was input as (nrhox, 2)
+
+    Distinct values for the two levels and every depth catch an interleaved
+    readback (lower and upper b of one depth read as neighbours in one row).
+    """
+    libsme.InputLineList(linelist)
+    libsme.InputModel(teff, grav, vturb, atmo)
+    libsme.ResetDepartureCoefficients()
+    try:
+        depth = np.arange(len(atmo.temp), dtype=float)
+        bmat = np.column_stack((100.0 + depth, 200.0 + depth))
+        libsme.InputDepartureCoefficients(bmat, 1)
+
+        out = libsme.GetDepartureCoefficients(1)
+        assert out.shape == (2, len(atmo.temp))
+        assert out.flags.c_contiguous
+        np.testing.assert_array_equal(out[0], bmat[:, 0])
+        np.testing.assert_array_equal(out[1], bmat[:, 1])
+
+        # A line without input is LTE
+        np.testing.assert_array_equal(libsme.GetDepartureCoefficients(0), 1.0)
+
+        # The transpose of the readback can be input again unchanged
+        libsme.InputDepartureCoefficients(out.T, 2)
+        np.testing.assert_array_equal(libsme.GetDepartureCoefficients(2), out)
+    finally:
+        libsme.ResetDepartureCoefficients()
+
+
 def test_basic(libsme, wfirst, wlast, vw_scale):
     """Test instantiation of library object and some basic functions"""
     print(libsme.SMELibraryVersion())
