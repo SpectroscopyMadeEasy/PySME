@@ -981,6 +981,43 @@ class Synthesizer:
         )
 
     @staticmethod
+    def _mu_area_weights_sorted(mu):
+        """Return (order, weights): rays sorted by projected radius, and their weights."""
+        projected_radius = np.sqrt(1.0 - mu * mu)
+        order = np.argsort(projected_radius)
+        projected_radius = projected_radius[order]
+        if mu.size > 1:
+            boundaries = np.sqrt(
+                0.5
+                * (
+                    projected_radius[:-1] ** 2
+                    + projected_radius[1:] ** 2
+                )
+            )
+            boundaries = np.concatenate(([0.0], boundaries, [1.0]))
+            weights = boundaries[1:] ** 2 - boundaries[:-1] ** 2
+        else:
+            weights = np.ones(1, dtype=float)
+        return order, weights
+
+    @staticmethod
+    def mu_area_weights(mu):
+        """Projected-area weights of the rays ``mu``, in the order of ``mu``.
+
+        Each ray owns the annulus between the mid-points of neighbouring
+        projected radii sqrt(1 - mu**2) (squared mid-points; the outermost ray
+        extends to the limb). The weights sum to one. Disc-integrated flux is
+        ``pi * sum(weights * intensity)``.
+        """
+        mu = np.asarray(mu, dtype=float)
+        if mu.ndim != 1:
+            raise ValueError("mu must be one-dimensional")
+        order, sorted_weights = Synthesizer._mu_area_weights_sorted(mu)
+        weights = np.empty_like(sorted_weights)
+        weights[order] = sorted_weights
+        return weights
+
+    @staticmethod
     def _integrate_mu_areas(mu, intensities):
         """Integrate mu-resolved values without spectral resampling.
 
@@ -998,22 +1035,8 @@ class Synthesizer:
                 "intensities must have shape (len(mu), npoints)"
             )
 
-        projected_radius = np.sqrt(1.0 - mu * mu)
-        order = np.argsort(projected_radius)
-        projected_radius = projected_radius[order]
+        order, weights = Synthesizer._mu_area_weights_sorted(mu)
         intensities = intensities[order]
-        if mu.size > 1:
-            boundaries = np.sqrt(
-                0.5
-                * (
-                    projected_radius[:-1] ** 2
-                    + projected_radius[1:] ** 2
-                )
-            )
-            boundaries = np.concatenate(([0.0], boundaries, [1.0]))
-            weights = boundaries[1:] ** 2 - boundaries[:-1] ** 2
-        else:
-            weights = np.ones(1, dtype=float)
         return np.pi * np.sum(weights[:, None] * intensities, axis=0)
 
     @staticmethod
