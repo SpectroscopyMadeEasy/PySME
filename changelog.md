@@ -19,6 +19,9 @@ below says otherwise.
   interpolation. Each query is fit to its 64 nearest grid models (more when
   distances tie) instead of the 8 bracketing corner models. The structure is
   interpolated in log space, and the abundance pattern together with it.
+  The height of spherical models is interpolated as the log of its depth
+  steps and rebuilt from the depth point where it is closest to 0 (tau_Ross = 1
+  in MARCS), so it always decreases with depth, as SMElib requires.
 - RBF neighbors are chosen in grid-step units, so an axis with uneven steps
   (e.g. 1 dex [M/H] steps at the metal-poor end of MARCS) still contributes
   several values to each fit. Axes with a single value are left out of the fit.

@@ -72,7 +72,8 @@ def _make_synthetic_grid(
         intended_h12[2:] += shift
         grid["abund"][i] = Abund.totype(intended_h12, "sme", raw=True)
     if geom == "SPH":
-        grid["height"] = np.tile(np.linspace(0.0, 1.0, ndep), (natmo, 1))
+        # Decreasing with depth, as in a real model
+        grid["height"] = np.tile(np.linspace(1e9, 0.0, ndep), (natmo, 1))
     return grid
 
 
@@ -412,7 +413,6 @@ def test_rbf_abundance_pattern_matches_corner_method():
 
 
 def test_rbf_interpolates_spherical_geometry():
-    # Height is interpolated together with radius
     teffs, loggs, monhs = [4500.0, 4700.0], [2.0, 2.4], [-0.5, 0.0]
     ndep = 4
     grid = _make_synthetic_grid(
@@ -427,6 +427,66 @@ def test_rbf_interpolates_spherical_geometry():
     assert atmo.radius > 0
     # The helper uses radius=1e11 for SPH grids (1 for PP)
     assert np.isclose(atmo.radius, 1e11, rtol=0.5)
+
+
+def _height_grid():
+    # Height 0 at depth point 3 in every model, with depth steps that grow
+    # as log(g) decreases, like the scale height of a real model
+    teffs, loggs, monhs = [4500.0, 4700.0], [1.0, 2.0, 3.0], [-0.5, 0.0]
+    grid = _make_synthetic_grid(
+        "height_grid", teffs, loggs, monhs, temp_value=4600.0, ndep=6, geom="SPH",
+    )
+    profile = np.array([3.0, 2.0, 1.0, 0.0, -1.0, -2.0])
+    for i, logg in enumerate(grid["logg"]):
+        grid["height"][i] = profile * 10 ** (12 - logg)
+    return grid
+
+
+def test_rbf_height_rebuilt_from_depth_steps():
+    grid = _height_grid()
+    interpolator = AtmosphereInterpolator(interp="RBF", geom="SPH")
+
+    at_node = interpolator.interp_atmo_grid(grid, 4500.0, 2.0, 0.0)
+    between = interpolator.interp_atmo_grid(grid, 4600.0, 1.6, -0.25)
+
+    assert _cached_rbf_grid(interpolator).height_anchor == 3
+    node = (grid["teff"] == 4500.0) & (grid["logg"] == 2.0) & (grid["monh"] == 0.0)
+    np.testing.assert_allclose(at_node.height, grid["height"][node][0], rtol=1e-9)
+    assert between.height[3] == 0
+    assert np.all(np.diff(between.height) < 0)
+
+
+def test_rbf_drops_and_reports_model_with_height_not_decreasing(caplog):
+    grid = _height_grid()
+    bad = (grid["teff"] == 4700.0) & (grid["logg"] == 3.0) & (grid["monh"] == 0.0)
+    row = np.flatnonzero(bad)[0]
+    grid["height"][row, 2] = grid["height"][row, 1]
+
+    interpolator = AtmosphereInterpolator(interp="RBF", geom="SPH")
+    with caplog.at_level("WARNING", logger="pysme.atmosphere.interpolation"):
+        atmo = interpolator.interp_atmo_grid(grid, 4600.0, 2.5, -0.25)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "Teff=4700, log(g)=3, [M/H]=0" in warnings[0]
+    assert "height not decreasing from depth point 1 to 2" in warnings[0]
+    assert _cached_rbf_grid(interpolator).gridpoints == len(grid) - 1
+    assert np.all(np.diff(atmo.height) < 0)
+
+
+@skipif_lfs
+@pytest.mark.parametrize(
+    "point", [(6935.21, 3.44, -1.88), (5663.59, 1.7, 0.52), (6121.9, 2.36, -4.85)]
+)
+def test_rbf_height_decreases_on_marcs2014(lfs_atmo, point):
+    # Interpolating log10(height + radius) gave a height that rises at the
+    # deepest points here, which SMElib refuses
+    grid = SavFile(lfs_atmo.get("marcs2014.sav"), source="marcs2014.sav", lfs=lfs_atmo)
+    interpolator = AtmosphereInterpolator(interp="RBF", geom="SPH", lfs_atmo=lfs_atmo)
+
+    atmo = interpolator.interp_atmo_grid(grid, *point)
+
+    assert np.all(np.diff(atmo.height) < 0)
 
 
 def _mixed_geometry_grid(drop=()):

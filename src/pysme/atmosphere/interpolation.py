@@ -81,6 +81,8 @@ class RbfGrid:
         self.stags = None
         # Set by initialize_depth()
         self.depthpoints = None
+        # Set by initialize_height_anchor(), for "SPH" only
+        self.height_anchor = None  # depth index height is rebuilt from
         # Set by read_in_grid(): all interpolated values, one row per grid point
         self.array_for_interpol = None
         # Search tree over selection_points, for finding the neighbors of a query
@@ -124,13 +126,16 @@ class RbfGrid:
         self.initialize_gridpoints(sav_grid)
         self.vtags, self.stags = self.initialize_tags(sav_grid, geometry)
         self.depthpoints = self.initialize_depth(sav_grid)
+        if "height" in self.vtags:
+            self.height_anchor = self.initialize_height_anchor(sav_grid)
         self.read_in_grid(sav_grid)
 
     def find_invalid_models(self):
         """
         Find models with non-finite values after the log transform, i.e.
-        non-positive or NaN values in the grid. Abundances are not checked,
-        since NaN there marks elements the grid doesn't track.
+        non-positive or NaN values in the grid, or a height that doesn't
+        decrease with depth. Abundances are not checked, since NaN there marks
+        elements the grid doesn't track.
 
         Returns
         -------
@@ -148,9 +153,16 @@ class RbfGrid:
                 if col < n_vector_cols:
                     vtag = self.vtags[col // self.depthpoints]
                     depth = col % self.depthpoints
+                    if vtag == "height" and depth < self.depthpoints - 1:
+                        upper, lower = atmo["height"][depth : depth + 2]
+                        entries.append(
+                            f"height not decreasing from depth point {depth} to "
+                            f"{depth + 1} ({upper:.3g} to {lower:.3g})"
+                        )
+                        continue
+                    if vtag == "height":  # last column: height at height_anchor
+                        depth = self.height_anchor
                     value = atmo[vtag][depth]
-                    if vtag == "height":
-                        vtag, value = "height+radius", value + atmo["radius"]
                     entries.append(f"{vtag}={value:.3g} at depth point {depth}")
                 else:
                     stag = self.stags[col - n_vector_cols]
@@ -360,12 +372,32 @@ class RbfGrid:
         rbf = RBFInterpolator(self.fit_points[idx], self.array_for_interpol[idx])
         return rbf(self.to_fit_space(self.to_scaled(point))[np.newaxis])[0]
 
-    def to_interp_space_vector(self, vtag, values, atmo):
-        """Map a vector field to log10; height is combined with radius first."""
-        values = np.asarray(values)
+    def to_interp_space_vector(self, vtag, values):
+        """
+        Map a vector field to log10. Height is mapped to the log10 of its
+        depth steps, followed by its value at height_anchor; see
+        height_from_interp_space.
+        """
+        values = np.asarray(values, dtype=float)
         if vtag == "height":
-            return np.log10(values + atmo["radius"])
+            steps = values[:-1] - values[1:]
+            return np.append(np.log10(steps), values[self.height_anchor])
         return np.log10(values)
+
+    def height_from_interp_space(self, values):
+        """
+        Rebuild height from its interpolated depth steps, outward from its
+        value at height_anchor. The fit can give a model negative weight, so a
+        directly interpolated height can rise with depth; every rebuilt step
+        is positive, so the height always decreases.
+        """
+        steps = 10.0 ** np.asarray(values[:-1])
+        k = self.height_anchor
+        height = np.empty(self.depthpoints)
+        height[k] = values[-1]
+        height[k + 1 :] = height[k] - np.cumsum(steps[k:])
+        height[:k] = height[k] + np.cumsum(steps[:k][::-1])[::-1]
+        return height
 
     def to_interp_space_scalar(self, stag, value):
         """Map a scalar field for interpolation (log10 for radius only)."""
@@ -457,7 +489,7 @@ class RbfGrid:
         if "rhox" in relevant_atmo.dtype.names:
             vtags += ["rhox"]
         if "height" in relevant_atmo.dtype.names and geometry == "SPH":
-            vtags += ["height"]  # interpolated as height+radius
+            vtags += ["height"]  # interpolated as its depth steps
 
         stags = ["teff", "logg", "monh", "vturb", "lonh"]
         if "radius" in relevant_atmo.dtype.names and geometry == "SPH":
@@ -482,6 +514,18 @@ class RbfGrid:
             return len(temp_notnan)
         return np.min(temp)
 
+    def initialize_height_anchor(self, sav_grid):
+        """
+        Depth index where the heights of all models are closest to 0 (where
+        their largest absolute value is smallest). In MARCS models height is
+        0 at tau_Ross = 1, the same depth index in every model.
+        """
+        heights = np.asarray(sav_grid["height"], dtype=float)
+        heights = heights[self.grid_rows, : self.depthpoints]
+        with np.errstate(invalid="ignore"):
+            spread = np.nanmax(np.abs(heights), axis=0)
+        return int(np.nanargmin(spread))
+
     def read_in_grid(self, sav_grid):
         """
         Fill array_for_interpol with one row per grid point: all vector fields,
@@ -501,7 +545,7 @@ class RbfGrid:
                 for n, vtag in enumerate(self.vtags):
                     cols = slice(n * self.depthpoints, (n + 1) * self.depthpoints)
                     self.array_for_interpol[i, cols] = self.to_interp_space_vector(
-                        vtag, atmo[vtag][: self.depthpoints], atmo
+                        vtag, atmo[vtag][: self.depthpoints]
                     )
                 for s, stag in enumerate(self.stags):
                     self.array_for_interpol[i, n_vector_cols + s] = (
@@ -731,11 +775,10 @@ class AtmosphereInterpolator:
         atmo = Atmo(interp="rhox")  # empty structure to fill
         target_vector = rbf_grid.interpolate(query)
 
-        def from_interp_space_vector(vtag, values, atmo):
-            values = np.asarray(values)
+        def from_interp_space_vector(vtag, values):
             if vtag == "height":
-                return 10.0 ** (values) - atmo["radius"]  # separate height and radius
-            return 10.0 ** values
+                return rbf_grid.height_from_interp_space(values)
+            return 10.0 ** np.asarray(values)
 
         def from_interp_space_scalar(stag, value):
             if stag == "radius":
@@ -749,7 +792,7 @@ class AtmosphereInterpolator:
             atmo[stag] = from_interp_space_scalar(stag, value)
         for n, vtag in enumerate(rbf_grid.vtags):
             values = target_vector[n * ndep : (n + 1) * ndep]
-            atmo[vtag] = from_interp_space_vector(vtag, values, atmo)
+            atmo[vtag] = from_interp_space_vector(vtag, values)
 
         # opflag and wlstd are not physical structure, so they are copied from the
         # nearest model, as in the corner-model interpolation
