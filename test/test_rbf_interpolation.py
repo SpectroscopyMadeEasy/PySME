@@ -456,6 +456,36 @@ def test_rbf_height_rebuilt_from_depth_steps():
     assert np.all(np.diff(between.height) < 0)
 
 
+def test_rbf_height_without_common_zero():
+    # Heights from a formula: depth steps scale like a scale height, and the
+    # zero point moves with [M/H], so no depth point has height 0 in every
+    # model (as if height were 0 at tau5000 = 1). Between grid points the
+    # exact height is known.
+    profile = np.array([3.0, 2.0, 1.0, 0.0, -1.0, -2.0])
+
+    def height(teff, logg, monh):
+        scale = 10 ** (12 - logg) * teff / 4600.0
+        return profile * scale + 0.4 * scale * (1 + 0.5 * monh)
+
+    teffs, loggs = [4400.0, 4600.0, 4800.0, 5000.0], [1.0, 1.5, 2.0, 2.5, 3.0]
+    monhs = [-1.0, -0.5, 0.0, 0.5]
+    grid = _make_synthetic_grid(
+        "no_zero_grid", teffs, loggs, monhs, temp_value=4600.0, ndep=6, geom="SPH",
+    )
+    for i in range(len(grid)):
+        grid["height"][i] = height(grid["teff"][i], grid["logg"][i], grid["monh"][i])
+        grid["radius"][i] = 10 ** (12.5 - 0.5 * grid["logg"][i])
+    interpolator = AtmosphereInterpolator(interp="RBF", geom="SPH")
+
+    rng = np.random.default_rng(2)
+    for point in rng.uniform([4450, 1.1, -0.9], [4950, 2.9, 0.4], size=(30, 3)):
+        atmo = interpolator.interp_atmo_grid(grid, *point)
+        exact = height(*point)
+        error = np.abs(atmo.height - exact) / np.abs(np.gradient(exact))
+        assert np.all(np.diff(atmo.height) < 0)
+        assert np.max(error) < 0.03  # in depth steps
+
+
 def test_rbf_drops_and_reports_model_with_height_not_decreasing(caplog):
     grid = _height_grid()
     bad = (grid["teff"] == 4700.0) & (grid["logg"] == 3.0) & (grid["monh"] == 0.0)

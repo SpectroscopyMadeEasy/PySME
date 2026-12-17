@@ -160,9 +160,12 @@ class RbfGrid:
                             f"{depth + 1} ({upper:.3g} to {lower:.3g})"
                         )
                         continue
-                    if vtag == "height":  # last column: height at height_anchor
+                    if vtag == "height":  # last column: at height_anchor
                         depth = self.height_anchor
-                    value = atmo[vtag][depth]
+                        vtag = "height+radius"
+                        value = atmo["height"][depth] + atmo["radius"]
+                    else:
+                        value = atmo[vtag][depth]
                     entries.append(f"{vtag}={value:.3g} at depth point {depth}")
                 else:
                     stag = self.stags[col - n_vector_cols]
@@ -372,29 +375,34 @@ class RbfGrid:
         rbf = RBFInterpolator(self.fit_points[idx], self.array_for_interpol[idx])
         return rbf(self.to_fit_space(self.to_scaled(point))[np.newaxis])[0]
 
-    def to_interp_space_vector(self, vtag, values):
+    def to_interp_space_vector(self, vtag, values, atmo):
         """
         Map a vector field to log10. Height is mapped to the log10 of its
-        depth steps, followed by its value at height_anchor; see
+        depth steps, followed by log10(height + radius) at height_anchor; see
         height_from_interp_space.
         """
         values = np.asarray(values, dtype=float)
         if vtag == "height":
             steps = values[:-1] - values[1:]
-            return np.append(np.log10(steps), values[self.height_anchor])
+            anchor = values[self.height_anchor] + atmo["radius"]
+            return np.append(np.log10(steps), np.log10(anchor))
         return np.log10(values)
 
-    def height_from_interp_space(self, values):
+    def height_from_interp_space(self, values, radius):
         """
         Rebuild height from its interpolated depth steps, outward from its
         value at height_anchor. The fit can give a model negative weight, so a
         directly interpolated height can rise with depth; every rebuilt step
         is positive, so the height always decreases.
+
+        The value at height_anchor is fit as log10(height + radius) and
+        recovered with the interpolated radius. Where all models have height
+        0 there, as in MARCS, this gives exactly 0.
         """
         steps = 10.0 ** np.asarray(values[:-1])
         k = self.height_anchor
         height = np.empty(self.depthpoints)
-        height[k] = values[-1]
+        height[k] = 10.0 ** values[-1] - radius
         height[k + 1 :] = height[k] - np.cumsum(steps[k:])
         height[:k] = height[k] + np.cumsum(steps[:k][::-1])[::-1]
         return height
@@ -518,7 +526,9 @@ class RbfGrid:
         """
         Depth index where the heights of all models are closest to 0 (where
         their largest absolute value is smallest). In MARCS models height is
-        0 at tau_Ross = 1, the same depth index in every model.
+        0 at tau_Ross = 1, the same depth index in every model. Other grids
+        may have no common zero; the height there is then fit like any other
+        value, as log10(height + radius).
         """
         heights = np.asarray(sav_grid["height"], dtype=float)
         heights = heights[self.grid_rows, : self.depthpoints]
@@ -545,7 +555,7 @@ class RbfGrid:
                 for n, vtag in enumerate(self.vtags):
                     cols = slice(n * self.depthpoints, (n + 1) * self.depthpoints)
                     self.array_for_interpol[i, cols] = self.to_interp_space_vector(
-                        vtag, atmo[vtag][: self.depthpoints]
+                        vtag, atmo[vtag][: self.depthpoints], atmo
                     )
                 for s, stag in enumerate(self.stags):
                     self.array_for_interpol[i, n_vector_cols + s] = (
@@ -777,7 +787,7 @@ class AtmosphereInterpolator:
 
         def from_interp_space_vector(vtag, values):
             if vtag == "height":
-                return rbf_grid.height_from_interp_space(values)
+                return rbf_grid.height_from_interp_space(values, radius)
             return 10.0 ** np.asarray(values)
 
         def from_interp_space_scalar(stag, value):
@@ -787,9 +797,12 @@ class AtmosphereInterpolator:
 
         ndep = rbf_grid.depthpoints
         n_vector_cols = len(rbf_grid.vtags) * ndep
+        radius = None  # interpolated radius at full precision, for height
         for s, stag in enumerate(rbf_grid.stags):
-            value = target_vector[n_vector_cols + s]
-            atmo[stag] = from_interp_space_scalar(stag, value)
+            value = from_interp_space_scalar(stag, target_vector[n_vector_cols + s])
+            atmo[stag] = value
+            if stag == "radius":
+                radius = value
         for n, vtag in enumerate(rbf_grid.vtags):
             values = target_vector[n * ndep : (n + 1) * ndep]
             atmo[vtag] = from_interp_space_vector(vtag, values)
