@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import os
 from importlib.util import find_spec
 from os.path import dirname, join
 from pathlib import Path
@@ -43,6 +44,20 @@ skipif_smelib = pytest.mark.skipif(
 def require_smelib():
     if not smelib_available():
         pytest.skip("SMElib not available locally")
+
+
+@pytest.fixture
+def linked_cfld():
+    """Probe the extension's own library, including on Windows."""
+    if smelib_available():
+        from pysme.sme_synth import ensure_smelib_ready
+        module = ensure_smelib_ready()
+        if module._HasPhysicalCFLD():
+            return module
+    message = "Linked SMElib lacks the optional physical CFLD extension"
+    if os.environ.get("CFLD_REQUIRED") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 @pytest.fixture

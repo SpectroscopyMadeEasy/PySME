@@ -176,6 +176,21 @@ continuum scattering, no default is decided.
 | Safer NLTE grid interpolation: no extrapolation in the stellar parameters, log b along depth, and filling of grid nodes that were not computed (LTE where they cannot be filled) | `sme.nlte.safe_interpolation = True` |
 | Coherent continuum scattering together with NLTE (needs SMElib 6.13.25). An unusable departure coefficient or a non-positive thermal opacity stops the synthesis with an error | `sme.continuum_scattering_mode = 2` together with `sme.nlte.safe_interpolation = True` |
 
+### Added
+- Experimental `contribution_function(sme, kind="intensity" | "line_depression")`
+  prepares a locked native session and returns depth-resolved contributions;
+  the legacy `GetContributionfunction` remains unchanged. Spherical results
+  also give the disc-integrated flux form (`flux_contributions`,
+  `flux_boundary`, using the ray weights of PySME's own flux integration) and
+  `flux_per_dex` per dex of the model's reference optical depth. The ray
+  weights are available as `Synthesizer.mu_area_weights`.
+
+### Fixed
+- Native CFLD tests discover the linked library automatically; no-line checks
+  allow floating-point residuals (absolute tolerance 1e-10 in prescribed-test
+  units). The prescribed example also uses the linked library by default while
+  retaining an explicit override.
+
 ### Changed
 
 - `sme.citation()` now lists the code papers first, newest first, followed by

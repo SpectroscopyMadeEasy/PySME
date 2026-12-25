@@ -4,6 +4,7 @@
 #include <numpy/ndarraytypes.h>
 #include <numpy/arrayobject.h>
 #include <cctype>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -2273,6 +2274,94 @@ static PyObject *smelib_GetNLTEflags(PyObject *self, PyObject *args)
     return (PyObject *)arr;
 }
 
+// Use the same library as InputModel, including on Windows where the Python
+// extension does not re-export symbols from its dependencies.
+using PhysicalPath = int (*)(int, double*, double*, double*, double*, double*,
+                             double*, int, int, double*, double*);
+using PhysicalState = int (*)(int, double*, int, double*, int, int, double*, double*);
+
+static PhysicalPath physical_path()
+{
+    return reinterpret_cast<PhysicalPath>(lookup_optional_smelib_symbol("SMEPhysicalCFLDPath"));
+}
+
+static PhysicalState physical_state()
+{
+    return reinterpret_cast<PhysicalState>(lookup_optional_smelib_symbol("SMEPhysicalCFLD"));
+}
+
+static PyObject *has_physical_cfld(PyObject *, PyObject *)
+{
+    return PyBool_FromLong(physical_path() && physical_state());
+}
+
+// Allocate both outputs here so even direct callers cannot pass short buffers.
+static PyObject *physical_cfld(PyObject *args, bool path)
+{
+    PyArrayObject *a[6];
+    int option, ng;
+    if (path) {
+        if (!PyArg_ParseTuple(args, "O!O!O!O!O!O!ii",
+                              &PyArray_Type, &a[0], &PyArray_Type, &a[1],
+                              &PyArray_Type, &a[2], &PyArray_Type, &a[3],
+                              &PyArray_Type, &a[4], &PyArray_Type, &a[5], &option, &ng))
+            return NULL;
+    } else if (!PyArg_ParseTuple(args, "O!O!ii", &PyArray_Type, &a[0],
+                                 &PyArray_Type, &a[1], &option, &ng))
+        return NULL;
+
+    double *data[6];
+    for (int i = 0; i < (path ? 6 : 2); ++i) {
+        if (PyArray_NDIM(a[i]) != 1 || PyArray_TYPE(a[i]) != NPY_DOUBLE ||
+            !PyArray_ISCARRAY_RO(a[i]) || !PyArray_ISNOTSWAPPED(a[i]) ||
+            PyArray_SIZE(a[i]) < 1 || PyArray_SIZE(a[i]) > INT_MAX ||
+            (path && PyArray_SIZE(a[i]) != PyArray_SIZE(a[0]))) {
+            PyErr_SetString(PyExc_ValueError, "Expected contiguous native double vectors with compatible lengths");
+            return NULL;
+        }
+        data[i] = static_cast<double *>(PyArray_DATA(a[i]));
+    }
+    int n = static_cast<int>(PyArray_SIZE(a[0]));
+    int rays = static_cast<int>(PyArray_SIZE(a[1]));
+    int layers = path ? n : option;
+    if (layers < 3 || layers > INT_MAX / 6 || (path && option != 0 && option != 1)) {
+        PyErr_SetString(PyExc_ValueError, "Invalid CFLD layer count or tangent flag");
+        return NULL;
+    }
+    auto solve_path = physical_path();
+    auto solve_state = physical_state();
+    if (!solve_path || !solve_state) {
+        PyErr_SetString(PyExc_RuntimeError, "Loaded SMElib lacks the optional physical CFLD extension");
+        return NULL;
+    }
+    npy_intp dims[] = {n, rays, 6, layers - 1};
+    npy_intp info[] = {n, rays, path ? 7 : 9};
+    int start = path ? 2 : 0;
+    PyObject *channels = PyArray_ZEROS(4 - start, dims + start, NPY_DOUBLE, 0);
+    if (!channels) return NULL;
+    PyObject *metadata = PyArray_ZEROS(3 - start, info + start, NPY_DOUBLE, 0);
+    if (!metadata) {
+        Py_DECREF(channels);
+        return NULL;
+    }
+    double *out = static_cast<double *>(PyArray_DATA(reinterpret_cast<PyArrayObject *>(channels)));
+    double *meta = static_cast<double *>(PyArray_DATA(reinterpret_cast<PyArrayObject *>(metadata)));
+    int rc = path ? solve_path(n, data[0], data[1], data[2], data[3], data[4], data[5],
+                               option, ng, out, meta)
+                  : solve_state(n, data[0], rays, data[1], layers, ng, out, meta);
+    return Py_BuildValue("iNN", rc, channels, metadata);
+}
+
+static PyObject *smelib_PhysicalCFLD(PyObject *, PyObject *args)
+{
+    return physical_cfld(args, false);
+}
+
+static PyObject *smelib_PhysicalCFLDPath(PyObject *, PyObject *args)
+{
+    return physical_cfld(args, true);
+}
+
 static char smelib_ContributionFunctions_docstring[] = "Compute contribution functions.";
 static PyObject *smelib_ContributionFunctions(PyObject *self, PyObject *args, PyObject *kwds)
 {
@@ -2428,6 +2517,9 @@ static PyMethodDef module_methods[] = {
     {"GetLineOpacity", smelib_GetLineOpacity, METH_VARARGS, smelib_GetLineOpacity_docstring},
     {"GetLineRange", smelib_GetLineRange, METH_NOARGS, smelib_GetLineRange_docstring},
     {"GetNLTEflags", smelib_GetNLTEflags, METH_NOARGS, smelib_GetNLTEflags_docstring},
+    {"_HasPhysicalCFLD", has_physical_cfld, METH_NOARGS, NULL},
+    {"_SMEPhysicalCFLD", smelib_PhysicalCFLD, METH_VARARGS, NULL},
+    {"_SMEPhysicalCFLDPath", smelib_PhysicalCFLDPath, METH_VARARGS, NULL},
     {"ContributionFunctions", (PyCFunction)smelib_ContributionFunctions, METH_VARARGS | METH_KEYWORDS, smelib_ContributionFunctions_docstring},
     {NULL, NULL, 0, NULL}};
 
