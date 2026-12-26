@@ -72,6 +72,10 @@ below says otherwise.
 - An NLTE grid whose first grid node has no record could not be read. The size of
   a record is now taken from the header of a compact grid, and from the first
   node that has a record in the original format.
+- The abundance pattern `lodders2003` had no gaps for Tc, Pm and Po to Ac, so
+  the values of all elements from Tc on were assigned to the wrong element (Ba
+  had the value of La, Pb that of Th). Pr, Eu and Au had wrong values. In
+  `asplund2021`, Ba is now 2.27 (was 2.17) and Tm 0.11 (was 0.10).
 
 ### Internal
 
